@@ -1,6 +1,6 @@
 ---
-title: 'SQL cho Data Engineer: vượt khỏi SELECT'
-description: 'Bốn kỹ năng SQL gánh cả sự nghiệp data engineering: JOIN đáng tin, window functions, CTE, và pattern aggregation — kèm các bẫy kinh điển.'
+title: 'SQL cho Data Engineer: tìm khách mua nhiều nhất ở mỗi nước'
+description: 'Trả lời một câu hỏi kinh doanh thật bằng JOIN, rồi CTE, rồi window function, trên bảng SQLite 5 dòng. Có output thật ở từng bước, gói trong khoảng 60 dòng Python.'
 date: 2026-07-28
 category: Data
 tags: [de-roadmap, sql, database]
@@ -11,162 +11,225 @@ cover: images/s02-p02-hero.png
 part: 2
 ---
 
-Một sự thật mất lòng: senior không "vượt qua" SQL — họ viết SQL *nhiều hơn*, trên dữ liệu lớn hơn, với rủi ro cao hơn. SQL là ngôn ngữ duy nhất mà mọi warehouse, lakehouse và công cụ BI đều đồng thuận. Phần này nói về bốn kỹ năng biến "em biết SQL" thành "SQL của em tin được": join, window functions, CTE, và pattern aggregation.
+Sếp hỏi: "Ở mỗi nước, khách nào chi tiền nhiều nhất?" Bài này trả lời câu đó qua ba bước. Mỗi bước dùng một công cụ SQL: JOIN, CTE, window function. Cần biết SELECT, WHERE, GROUP BY cơ bản và có Python 3. SQLite đi kèm Python nên không phải cài gì thêm.
 
-## Bạn sẽ học được gì
+## Bạn sẽ dựng được gì
 
-- Viết JOIN không bao giờ lặng lẽ nhân đôi hay làm rơi hàng.
-- Dùng 3 pattern window function phủ đa số công việc DE hằng ngày.
-- Cấu trúc query phức tạp bằng CTE để đồng đội đọc được.
-- Chọn đúng giữa WHERE, HAVING, FILTER mà không đoán mò.
+Đây là kết quả cuối cùng của query. Mỗi nước một dòng, gồm khách đứng đầu và tổng tiền đã thanh toán.
 
-**Cần biết trước:** SELECT/WHERE/GROUP BY cơ bản. Bài 1 để biết SQL nằm đâu trong lộ trình.
-
-Mọi ví dụ dùng schema shop generic: `orders(id, customer_id, status, amount, created_at)` và `customers(id, name, country)`.
-
-## 1. JOIN đáng tin
-
-Ai cũng biết `INNER JOIN` vs `LEFT JOIN`. Data engineer thường bị đốt bởi hai thứ tinh vi hơn:
-
-**Fan-out.** Join sang bảng quan hệ một-nhiều là số dòng nhân lên:
-
-```sql
--- Trông vô hại; nhân đôi doanh thu với khách có 2+ đơn
-SELECT c.id, SUM(o.amount)
-FROM customers c
-LEFT JOIN orders o ON o.customer_id = c.id
-GROUP BY c.id;
--- Vẫn ổn. Nhưng thêm join một-nhiều THỨ HAI (vd payments) vào cùng query
--- là SUM(o.amount) lặng lẽ bị nhân lên. Aggregate từng phía TRƯỚC, rồi mới join.
+```text
+country | name | total
+SG | Chloe | 25.0
+VN | Binh | 70.0
 ```
 
-Quy tắc bỏ túi: **aggregate trước khi join** khi ghép hai quan hệ một-nhiều. Con số tổng nào trông "to bất thường" — nghi fan-out trước tiên.
+Qua mỗi bước, dữ liệu gọn dần cho tới khi chỉ còn câu trả lời:
 
-**Logic NULL trong anti-join.** "Khách chưa có đơn nào":
-
-```sql
--- Bẫy: trả về KHÔNG dòng nào nếu orders.customer_id có bất kỳ NULL
-SELECT * FROM customers
-WHERE id NOT IN (SELECT customer_id FROM orders);
-
--- An toàn và thân thiện với optimizer
-SELECT c.* FROM customers c
-WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
+```mermaid
+flowchart LR
+  A["orders: 5 dòng<br/>customers: 3 dòng"] -- "JOIN + status = 'paid'<br/>→ 4 dòng" --> B["paid"]
+  B -- "GROUP BY theo khách<br/>→ 3 dòng" --> C["totals<br/>Binh 70, An 50, Chloe 25"]
+  C -- "RANK() theo từng nước<br/>giữ rnk = 1" --> D["kết quả: 2 dòng<br/>SG Chloe, VN Binh"]
 ```
 
-`NOT IN` + một `NULL` duy nhất = kết quả rỗng, không lỗi, không cảnh báo. `NOT EXISTS` là anti-join của người chuyên nghiệp.
+## Bốn thuật ngữ cần biết
 
-## 2. Window functions: siêu năng lực
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **JOIN** | Ghép hai bảng theo một key khớp nhau, ví dụ `orders.customer_id = customers.id`. |
+| **CTE** | Một sub-query có tên, viết bằng `WITH name AS (...)`. Các bước sau đọc nó như đọc một bảng. |
+| **Window function** | Tính toán trên một nhóm dòng nhưng giữ lại đủ từng dòng. `GROUP BY` thì gộp mất. |
+| **PARTITION BY** | Chia các dòng thành nhóm cho window function. Ở bài này: mỗi nước một nhóm. |
 
-Window function tính toán trên các dòng liên quan **mà không gộp chúng lại**. Ba pattern phủ 90% nhu cầu thật:
+## 1. JOIN: gắn tên và nước của khách vào từng đơn
 
-**Dòng mới nhất mỗi nhóm** — query được viết nhiều nhất của nghề DE:
+**Input.** Hai bảng nhỏ. Đơn 105 đã bị huỷ.
 
-```sql
-SELECT * FROM (
-  SELECT o.*,
-         ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC) AS rn
+| orders.id | customer_id | amount | status |
+|---|---|---|---|
+| 101 | 1 | 50.0 | paid |
+| 102 | 2 | 30.0 | paid |
+| 103 | 2 | 40.0 | paid |
+| 104 | 3 | 25.0 | paid |
+| 105 | 1 | 60.0 | cancelled |
+
+| customers.id | name | country |
+|---|---|---|
+| 1 | An | VN |
+| 2 | Binh | VN |
+| 3 | Chloe | SG |
+
+**Code.** Lưu thành file `top_customer.py`. Hàm `show()` in kết quả của một query thành bảng nhỏ.
+
+```python
+import sqlite3
+
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, country TEXT);
+CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL, status TEXT);
+INSERT INTO customers VALUES (1, 'An', 'VN'), (2, 'Binh', 'VN'), (3, 'Chloe', 'SG');
+INSERT INTO orders VALUES
+  (101, 1, 50.0, 'paid'),
+  (102, 2, 30.0, 'paid'),
+  (103, 2, 40.0, 'paid'),
+  (104, 3, 25.0, 'paid'),
+  (105, 1, 60.0, 'cancelled');
+""")
+
+def show(sql):
+    cur = db.execute(sql)
+    print(" | ".join(d[0] for d in cur.description))
+    for row in cur:
+        print(" | ".join(str(v) for v in row))
+
+# Step 1: put the customer's name and country next to each paid order
+show("""
+SELECT o.id, c.name, c.country, o.amount
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'paid'
+ORDER BY o.id
+""")
+```
+
+**Output:**
+
+```text
+id | name | country | amount
+101 | An | VN | 50.0
+102 | Binh | VN | 30.0
+103 | Binh | VN | 40.0
+104 | Chloe | SG | 25.0
+```
+
+**Để ý:** còn 4 dòng chứ không phải 5. Đơn 105 bị loại nhờ điều kiện `status = 'paid'`. Thiếu điều kiện này, An sẽ có tổng 110 và đứng đầu VN một cách sai lệch.
+
+## 2. CTE: đặt tên cho phép JOIN rồi cộng tổng theo khách
+
+**Code.** Thêm đoạn sau vào cuối `top_customer.py`. Phép JOIN ở bước 1 giờ có tên là `paid`, và query bên dưới đọc nó như một bảng.
+
+```python
+# Step 2: name the join, then total it per customer
+show("""
+WITH paid AS (
+  SELECT c.name, c.country, o.amount
   FROM orders o
-) t
-WHERE rn = 1;   -- đơn hàng gần nhất của từng khách
-```
-
-Đây cũng là cách **dedup**: partition theo business key, order theo "bản nào thắng", giữ `rn = 1`.
-
-**Luỹ kế (running total):**
-
-```sql
-SELECT created_at::date AS day,
-       SUM(amount) OVER (ORDER BY created_at::date) AS revenue_to_date
-FROM orders;
-```
-
-**So với dòng liền trước** (`LAG`) — tốc độ tăng trưởng, khoảng cách giữa sự kiện, tách session:
-
-```sql
-SELECT customer_id, created_at,
-       created_at - LAG(created_at) OVER (PARTITION BY customer_id ORDER BY created_at) AS gap
-FROM orders;
-```
-
-Mental model: `PARTITION BY` = so với ai; `ORDER BY` = dòng thời gian; frame = nhìn xa tới đâu. Nếu chỉ học sâu một thứ từ bài này, hãy chọn window functions — chúng thay thế hàng trang self-join xiếc.
-
-## 3. CTE: SQL đọc như đoạn văn
-
-Mệnh đề `WITH` (CTE) đặt tên cho từng bước logic:
-
-```sql
-WITH monthly AS (
-  SELECT date_trunc('month', created_at) AS month, SUM(amount) AS revenue
-  FROM orders
-  WHERE status = 'completed'
-  GROUP BY 1
-),
-with_growth AS (
-  SELECT month, revenue,
-         revenue - LAG(revenue) OVER (ORDER BY month) AS growth
-  FROM monthly
+  JOIN customers c ON c.id = o.customer_id
+  WHERE o.status = 'paid'
 )
-SELECT * FROM with_growth WHERE growth < 0;   -- những tháng đi lùi
+SELECT name, country, SUM(amount) AS total
+FROM paid
+GROUP BY name, country
+ORDER BY country, total DESC
+""")
 ```
 
-So với cùng logic viết bằng subquery lồng nhau — bản CTE đọc từ trên xuống như văn xuôi. Điều này quan trọng hơn vẻ ngoài: **trong data team, SQL được đọc nhiều gấp 10 lần được viết** — lúc code review, lúc debug 2 giờ sáng, lúc trả lời "con số này từ đâu ra?". Các model dbt về bản chất là CTE được thăng cấp thành file.
+**Output:**
 
-Một lưu ý: ở vài engine, CTE dùng hai lần có thể bị tính hai lần. CTE nào đắt và tái dùng — kiểm tra hành vi engine bằng `EXPLAIN` (Phần 8 của series SQL Mastery sẽ đào sâu).
-
-## 4. Pattern aggregation
-
-Hai chiêu xuất hiện trong gần như mọi report thật:
-
-**Conditional aggregation** — pivot mà không cần pivot:
-
-```sql
-SELECT customer_id,
-       COUNT(*) FILTER (WHERE status = 'completed') AS completed,
-       COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled,
-       SUM(amount) FILTER (WHERE status = 'completed') AS revenue
-FROM orders
-GROUP BY customer_id;
--- Engine không có FILTER: SUM(CASE WHEN status = 'completed' THEN amount END)
+```text
+name | country | total
+Chloe | SG | 25.0
+Binh | VN | 70.0
+An | VN | 50.0
 ```
 
-**WHERE vs HAVING** — lọc dòng trước khi gộp, lọc nhóm sau khi gộp:
+**Để ý:** hai đơn của Binh (30 + 40) gộp thành một dòng 70. Giờ mỗi khách có đúng một dòng, nhưng chưa có cột nào cho biết ai đứng đầu nước mình.
 
-```sql
-SELECT customer_id, SUM(amount) AS total
-FROM orders
-WHERE status = 'completed'      -- dòng trước
-GROUP BY customer_id
-HAVING SUM(amount) > 1000;      -- nhóm sau
+## 3. Window function: xếp hạng trong từng nước
+
+**Code.** Thêm một bước nữa. `totals` chính là query ở bước 2. `ranked` thêm cột hạng, và hạng đếm lại từ đầu cho mỗi nước.
+
+```python
+# Step 3: rank customers inside each country
+show("""
+WITH paid AS (
+  SELECT c.name, c.country, o.amount
+  FROM orders o
+  JOIN customers c ON c.id = o.customer_id
+  WHERE o.status = 'paid'
+),
+totals AS (
+  SELECT name, country, SUM(amount) AS total
+  FROM paid
+  GROUP BY name, country
+),
+ranked AS (
+  SELECT name, country, total,
+         RANK() OVER (PARTITION BY country ORDER BY total DESC) AS rnk
+  FROM totals
+)
+SELECT * FROM ranked ORDER BY country, rnk
+""")
 ```
 
-Đặt điều kiện dòng vào `HAVING` cho đáp án đúng với chi phí gấp 10; đặt điều kiện nhóm vào `WHERE` thì lỗi — hoặc tệ hơn, một query sai mà bạn sửa mò tới khi nó "chạy".
+**Output:**
 
-## Thực hành (30 phút)
+```text
+name | country | total | rnk
+Chloe | SG | 25.0 | 1
+Binh | VN | 70.0 | 1
+An | VN | 50.0 | 2
+```
 
-- Dựng lại mọi ví dụ trên PostgreSQL nháp (một lệnh `docker run postgres` là có).
-- Lấy một con số trên dashboard ở công ty và tái tạo nó từ bảng raw — bạn sẽ gặp fan-out, NULL và nỗi đau timezone trong cùng một bài tập.
-- Đọc query plan thường xuyên (`EXPLAIN`) kể cả khi chưa hiểu hết từng node; độ quen thuộc sinh lãi kép.
+**Để ý:** vẫn đủ 3 dòng. Window function chỉ thêm cột, không bỏ dòng nào. Hạng của VN đếm lại từ 1 là nhờ `PARTITION BY country`.
+
+Giờ thay dòng cuối bằng `SELECT country, name, total FROM ranked WHERE rnk = 1 ORDER BY country`:
+
+```text
+country | name | total
+SG | Chloe | 25.0
+VN | Binh | 70.0
+```
+
+**Để ý:** đây đúng là kết quả ở đầu bài. Lọc được `rnk = 1` là vì `ranked` đã tách thành một CTE riêng.
+
+## Lỗi hay gặp: lọc theo hạng ngay trong cùng một SELECT
+
+Gom hết vào một query trông có vẻ gọn hơn:
+
+```python
+show("""
+SELECT name, country, SUM(amount) AS total,
+       RANK() OVER (PARTITION BY country ORDER BY SUM(amount) DESC) AS rnk
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'paid' AND rnk = 1
+GROUP BY name, country
+""")
+```
+
+**Output:**
+
+```text
+Traceback (most recent call last):
+  …
+sqlite3.OperationalError: misuse of aliased window function rnk
+```
+
+**Cách sửa:** `WHERE` chạy trước khi SQLite tính window function, nên lúc đó cột hạng chưa tồn tại. Hãy tính hạng trong một CTE rồi lọc ở query bên ngoài, giống bước 3.
+
+## Tóm tắt
+
+- JOIN gom các cột về một chỗ. Loại dòng không hợp lệ, như đơn đã huỷ, ngay ở bước này.
+- CTE đặt tên cho từng bước, nên query đọc được từ trên xuống dưới.
+- `RANK() OVER (PARTITION BY ...)` xếp hạng trong từng nhóm mà vẫn giữ mọi dòng. Muốn lọc theo hạng thì lọc ở tầng bên ngoài.
+
+**Thử ngay:** đổi đơn 101 thành `70.0` để An và Binh bằng điểm nhau. Đoán xem `rnk = 1` trả về mấy dòng cho VN, rồi chạy để kiểm tra. Sau đó đổi `RANK()` thành `ROW_NUMBER()` và đoán lại.
 
 ## Tự kiểm tra
 
-1. Bạn join `orders` với bảng `payments` và tổng doanh thu tăng gấp đôi. Chuyện gì xảy ra, và phép chẩn đoán 10 giây là gì?
-2. `WHERE`, `HAVING`, `FILTER` — cái nào chạy trước grouping, cái nào sau, cái nào aggregate có điều kiện?
-3. Khi nào `ROW_NUMBER()` thắng `GROUP BY` cho bài "bản ghi mới nhất mỗi khách hàng"?
+1. Vì sao bước 1 lọc `status = 'paid'` trước khi cộng tổng, chứ không lọc sau?
+2. Vì sao `GROUP BY country` kèm `MAX(total)` không thay được window function?
+3. SQLite trên máy báo `near "(": syntax error` ở chỗ `OVER (`. Nguyên nhân có thể là gì?
 
 <details><summary>Xem đáp án</summary>
 
-1. Fan-out: một số order có nhiều dòng payment, nên mỗi dòng order bị nhân bản theo số payment. Chẩn đoán: so `COUNT(*)` trước và sau join — tăng nghĩa là fan-out; sửa bằng cách pre-aggregate payments về một dòng mỗi order.
-2. `WHERE` lọc hàng trước grouping; `HAVING` lọc group sau aggregation; `FILTER (WHERE ...)` aggregate có điều kiện trong một lượt quét.
-3. Khi cần trọn bộ dòng mới nhất (mọi cột), không chỉ một con số: `ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC)` rồi `WHERE rn = 1` — GROUP BY chỉ cho max timestamp, không cho cái dòng sở hữu nó.
+1. Sau `SUM()` thì cột status không còn nữa: dòng của An đã thành 110. Phải lọc dòng trước khi cộng.
+2. `MAX(total)` trả về con số 70 của VN, nhưng không cho biết con số đó của ai. Window function giữ nguyên cả dòng, nên có cả tên lẫn tổng tiền.
+3. Thư viện SQLite cũ hơn bản 3.25, là bản bắt đầu hỗ trợ window function. Kiểm tra bằng `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`.
 
 </details>
 
-## Điều cần nhớ
-
-- Aggregate trước khi join khi hai quan hệ một-nhiều gặp nhau — fan-out lặng lẽ thổi phồng số tổng.
-- Dùng `NOT EXISTS`, đừng bao giờ `NOT IN`, cho anti-join — một NULL là rỗng cả kết quả.
-- Window functions (mới-nhất-mỗi-nhóm, luỹ kế, `LAG`) thay thế hàng trang giải pháp vòng vo — đáng học sâu nhất.
-- CTE làm SQL đọc như văn xuôi, mà SQL thì được đọc nhiều hơn được viết rất nhiều.
+**Đọc thêm:** các chủ đề sau sẽ có bài riêng ở phần sau. JOIN bị fan-out làm tổng tiền tự nhân đôi. `NOT IN` gặp NULL. Running total và `LAG`. Aggregation có điều kiện bằng `FILTER`.
 
 *Tiếp theo — Phần 3: Python cho Data Engineer: bộ đồ nghề thực chiến.*

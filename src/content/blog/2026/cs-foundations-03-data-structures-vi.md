@@ -1,6 +1,6 @@
 ---
-title: 'Data structures dùng cả sự nghiệp'
-description: 'Năm cấu trúc phủ gần hết mọi thứ: array, hash map, tree, graph, queue — khi nào với tới cái nào, và chúng ẩn ở đâu trong các tool bạn dùng hằng ngày.'
+title: 'Hash index: biến phép join mất một giây thành hai mili giây'
+description: 'Ghép mỗi đơn hàng với khách hàng của nó mà không cần vòng lặp lồng nhau. Dựng hash index một lần, tra cứu cho từng dòng, và xem 32 triệu phép so sánh rút còn 16.000. Python thuần, có output thật ở từng bước.'
 date: 2026-07-28
 category: Developer
 tags: [cs-foundations, dsa, algorithms]
@@ -10,149 +10,211 @@ series: cs-foundations
 part: 3
 ---
 
-![Năm món thực chiến trên một tấm bảng — vòng đỏ là nơi một nửa mọi bài tối ưu trú ngụ](images/s01-p03-concept1.png)
+![Năm cấu trúc dữ liệu trên bảng trắng, hash map được khoanh đỏ](images/s01-p03-concept1.png)
 
-Giáo trình đại học dạy cả một sở thú cấu trúc dữ liệu — red-black tree, Fibonacci heap, skip list. Rồi bạn đi làm và phát hiện bộ đồ nghề thật sự chỉ có năm món: **array, hash map, tree, graph, queue**. Kỹ năng đáng giá không phải là tự cài chúng từ đầu; mà là **nhận ra bài toán của mình bí mật là cấu trúc nào** — và nhìn thấy chúng ẩn trong mọi tool bạn đang dùng.
+Cùng một bộ dữ liệu, report ghép đơn hàng với khách hàng có thể chạy mất vài giây hoặc vài mili giây. Khác biệt nằm ở một cấu trúc dữ liệu: hash map. Bài này dựng phiên bản nhanh đó. Yêu cầu: biết Python cơ bản (list, dict, vòng `for`).
 
-## Bạn sẽ học được gì
+## Bạn sẽ dựng được gì
 
-- Ghép mỗi cấu trúc trong năm món với danh tính một dòng của nó — và với các tool nơi nó đang sống sẵn.
-- Áp nước đi tối ưu đáng giá nhất: dựng hash index, rồi tra.
-- Giải thích vì sao database index trả lời trong mili-giây (B-tree) và vì sao pipeline có vòng lặp không chạy được (topological sort).
-- Dùng bảng nhận diện để gọi tên cấu trúc ẩn trong một bài toán rối.
+Cuối bài bạn sẽ chạy bảng so sánh dưới đây. Mỗi lần dữ liệu tăng gấp đôi, nested loop chậm đi khoảng 4 lần. Hash index chỉ chậm đi 2 lần.
 
-**Cần biết trước:** Phần 2 (vì sao bố trí bộ nhớ và call stack quan trọng). Ví dụ bằng Python, nhưng chuyển sang ngôn ngữ nào cũng được.
-
-## 1. Array / list — "mọi thứ xếp thành hàng"
-
-Bộ nhớ liền mạch, truy cập theo vị trí tức thì (`arr[i]` là O(1)), duyệt từ đầu tới cuối rất rẻ — mà sau Phần 2, bạn biết điều đó còn có nghĩa là thân thiện với CPU cache.
-
-Một hành vi đáng khắc cốt: **chèn vào cuối = rẻ; chèn vào giữa = đắt** (mọi thứ phía sau phải xê dịch). Một list triệu phần tử mà phải chèn giữa liên tục là chọn sai cấu trúc — cơn đau đó đang bảo bạn với sang chỗ khác.
-
-Bạn đang dùng nó ở đâu: mọi `list` Python, mọi cột pandas, mọi file Parquet (columnar = mỗi cột một array — chính là lý do analytics trên Parquet nhanh).
-
-## 2. Hash map — "mọi thứ gọi theo tên"
-
-Cấu trúc hữu ích nhất của nghề lập trình. Key → hash function → ngăn chứa. Tra, thêm, xoá: O(1) trung bình.
-
-```python
-seen = set()          # một hash map mặc áo hoá trang
-for row in rows:
-    if row.id in seen:   # O(1) — triệu dòng, triệu lần kiểm tra rẻ
-        continue
-    seen.add(row.id)
+```text
+  rows | nested checks      ms | hash steps    ms
+  2000 |     2,024,847      70 |      4,000   0.4
+  4000 |     8,048,878     278 |      8,000   0.9
+  8000 |    32,205,933    1122 |     16,000   2.2
 ```
 
-Cú nâng cấp kinh điển nó mang lại — biến O(n²) thành O(n):
+## Năm thuật ngữ cần biết
+
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **Hash map** | Key → hash function → slot. Tra theo key tốn gần như nhau dù có 10 dòng hay 10 triệu dòng. Trong Python là `dict` và `set`. |
+| **Nested loop join** | Với mỗi đơn hàng, duyệt danh sách khách hàng tới khi gặp đúng id. |
+| **Hash index** | Một dict dựng một lần từ một danh sách, key là cột dùng để join. |
+| **Probe** | Một lần tra trong index, ví dụ `by_id[103]`. |
+| **O(n·m) và O(n+m)** | Khối lượng việc tăng theo *số dòng × số dòng*, so với *số dòng + số dòng*. |
+
+## 1. Cách chậm: vòng lặp trong vòng lặp
+
+**Input.** Bốn khách hàng và bốn đơn hàng. Đơn 1 và đơn 4 cùng thuộc khách 103.
+
+| customers.id | name | | orders.id | customer_id | amount |
+|---|---|---|---|---|---|
+| 101 | An | | 1 | 103 | 25.0 |
+| 102 | Binh | | 2 | 101 | 10.0 |
+| 103 | Chi | | 3 | 104 | 40.0 |
+| 104 | Dung | | 4 | 103 | 15.0 |
+
+**Code.** Lưu thành file `join.py`. Biến `checks` đếm mỗi lần so sánh id.
 
 ```python
-# Chậm: với mỗi order, quét toàn bộ customers  → O(n·m)
-# Nhanh: đánh index customers theo id một lần, rồi tra  → O(n + m)
-by_id = {c.id: c for c in customers}
-for o in orders:
-    o.customer = by_id.get(o.customer_id)
+customers = [
+    {"id": 101, "name": "An"},
+    {"id": 102, "name": "Binh"},
+    {"id": 103, "name": "Chi"},
+    {"id": 104, "name": "Dung"},
+]
+orders = [
+    {"id": 1, "customer_id": 103, "amount": 25.0},
+    {"id": 2, "customer_id": 101, "amount": 10.0},
+    {"id": 3, "customer_id": 104, "amount": 40.0},
+    {"id": 4, "customer_id": 103, "amount": 15.0},
+]
+
+def join_nested(orders, customers):
+    out, checks = [], 0
+    for o in orders:
+        for c in customers:          # scan customers for every order
+            checks += 1
+            if c["id"] == o["customer_id"]:
+                out.append((o["id"], c["name"]))
+                break
+    return out, checks
+
+rows, checks = join_nested(orders, customers)
+print(rows)
+print("checks:", checks)
 ```
 
-Pattern đó — **dựng index, rồi tra** — là một nửa của mọi bài tối ưu thực dụng. Nó cũng chính là việc database làm khi hash-join hai bảng, chính là `dict`/`set` của Python, chính là Redis (một hash map có cắm dây mạng), và chính là broadcast join của Spark trên cluster.
+**Output:**
 
-Hai cái giá cần nhớ: không có thứ tự nghĩa lý gì, và tất cả sống trong RAM.
+```text
+[(1, 'Chi'), (2, 'An'), (3, 'Dung'), (4, 'Chi')]
+checks: 11
+```
 
-## 3. Tree — "phân cấp, hoặc giữ thứ tự"
+**Để ý:** 4 đơn hàng mà tốn 11 lần so sánh. Đơn 1 phải đi qua 101 và 102 mới tới 103. Đơn 4 lại đi đúng con đường đó thêm lần nữa.
 
-Tree xuất hiện trong hai bộ áo:
+## 2. Cách nhanh: dựng index một lần rồi tra
 
-- **Phân cấp:** file system, tài liệu JSON, HTML DOM, sơ đồ tổ chức. Duyệt chúng là sân nhà của đệ quy (và là nơi stack overflow của Phần 2 trú ngụ nếu bạn quên base case).
-- **Thứ tự ở quy mô lớn — B-tree:** lý do `WHERE id = 42` trên một tỷ dòng trả về trong vài mili-giây. Một cái cây bè và nông, mỗi node chứa nhiều key đã sắp xếp: vài bước nhảy từ gốc xuống lá thay vì quét cả bảng. **Mọi database index bạn từng tạo đều là một cái cây như thế.**
+Ý tưởng: bỏ công duyệt danh sách khách hàng một lượt. Đổi lại, mỗi đơn hàng chỉ cần tra một lần.
 
-B-tree cũng giải thích các hành vi index bạn từng gặp: range query nhanh (các lá nối nhau theo thứ tự — cứ đi dọc dải băng), và composite index trên `(a, b)` không phục vụ được query chỉ lọc `b` — cây được sắp theo `a` trước. Đó không phải mẹo vặt database; đó là cấu trúc dữ liệu lộ hình.
+```mermaid
+flowchart LR
+  subgraph Nested["Nested loop: đơn 1 cần khách 103"]
+    O1["đơn 1"] -- "101? sai" --> A1[101]
+    O1 -- "102? sai" --> A2[102]
+    O1 -- "103? đúng" --> A3["103 Chi"]
+  end
+  subgraph Hash["Hash index: đơn 1 cần khách 103"]
+    O2["đơn 1"] -- "by_id[103]" --> H["slot → 103 Chi"]
+  end
+```
 
-## 4. Graph — "mọi thứ trỏ vào nhau"
-
-Node + edge: mạng xã hội, dependency giữa service, DAG Airflow, foreign key giữa các bảng, lineage trong data catalog.
-
-Là engineer thực chiến, bạn cần đúng hai thuật toán:
-
-- **Traversal (BFS/DFS):** "từ đây với tới được những gì?" — phân tích ảnh hưởng ("bảng này hỏng thì dashboard nào chết?"), crawl, tìm cụm liên thông.
-- **Topological sort:** "phải chạy theo thứ tự nào?" — cách mọi orchestrator (Airflow, dbt, Make) xếp lịch một DAG, và lý do một **vòng lặp** (A cần B cần A) là án tử tức thì cho định nghĩa pipeline: không tồn tại thứ tự hợp lệ.
-
-Nếu model được một bài toán rối thành graph, bạn thường khỏi phải phát minh thuật toán — một trong hai món trên đã giải sẵn.
-
-## 5. Queue — "mọi thứ xếp hàng"
-
-FIFO: bên sản xuất nối vào đuôi, bên tiêu thụ lấy từ đầu. Cấu trúc của sự **tách rời**: hai bên không còn phải chạy cùng tốc độ hay cùng thời điểm.
-
-Một ý tưởng, ba kích cỡ:
-
-| Quy mô | Hoá thân |
-|---|---|
-| Trong một process | `collections.deque`, frontier của BFS |
-| Giữa các process | task queue (Celery, background job) |
-| Giữa các hệ thống | Kafka, SQS — queue được làm bền và phân tán |
-
-Khi Phần 10 của DE Roadmap nói "Kafka là một cái log", mental model của bạn bắt đầu từ đây: một queue mà nhiều consumer đọc theo nhịp riêng của mình. (Hai người anh em đáng biết tên: **stack** — LIFO, lịch sử undo, call stack — và **priority queue** — "khẩn nhất trước", scheduler và bài toán top-K.)
-
-## 6. Bảng nhận diện
-
-| Bạn bắt gặp mình nói… | Với tới |
-|---|---|
-| "với mỗi X, tìm Y của nó" | Hash map (dựng index, rồi tra) |
-| "cái này trùng không?" | Hash set |
-| "tra theo khoảng / giữ thứ tự" | Tree (hoặc DB index — cùng một thứ) |
-| "mấy thứ này phụ thuộc nhau" | Graph + topo sort |
-| "sản xuất nhanh hơn tiêu thụ" | Queue |
-| "cứ duyệt hết một lượt" | Array — và thế là ổn |
-
-## Thực hành (20 phút — một file, không thư viện)
-
-Sinh dataset giả và cảm nhận hai cấu trúc kiếm cơm thế nào:
+**Code.** Thêm vào cuối `join.py`:
 
 ```python
+
+def join_hash(orders, customers):
+    by_id = {c["id"]: c for c in customers}   # build the index: one pass
+    out = [(o["id"], by_id[o["customer_id"]]["name"]) for o in orders]   # probe
+    return out, len(customers) + len(orders)
+
+rows, steps = join_hash(orders, customers)
+print(rows)
+print("steps:", steps)
+```
+
+**Output** (chỉ phần mới):
+
+```text
+[(1, 'Chi'), (2, 'An'), (3, 'Dung'), (4, 'Chi')]
+steps: 8
+```
+
+**Để ý:** kết quả giống hệt bước 1. Với 4 dòng thì 8 bước so với 11 lần so sánh chưa thấy lợi bao nhiêu. Khoảng cách chỉ lộ ra khi dữ liệu lớn lên.
+
+## 3. Tăng dữ liệu: nhân đôi số dòng và so hai đường cong
+
+**Input.** Dữ liệu giả gồm `n` khách hàng và `n` đơn hàng, mỗi đơn trỏ tới một khách ngẫu nhiên. Seed cố định nên bạn sẽ ra đúng các con số đếm bên dưới.
+
+**Code.** Thêm:
+
+```python
+
 import random, time
-customers = [{"id": i, "name": f"c{i}"} for i in range(20_000)]
-orders = [{"id": i, "customer_id": random.randrange(20_000)} for i in range(20_000)]
 
-# 1. Cách chậm — tìm kiếm trong vòng loop
-t = time.perf_counter()
-slow = [next(c for c in customers if c["id"] == o["customer_id"]) for o in orders]
-print("nested loop:", round(time.perf_counter() - t, 2), "s")
+def fake(n):
+    random.seed(42)
+    cs = [{"id": i, "name": f"c{i}"} for i in range(n)]
+    os_ = [{"id": i, "customer_id": random.randrange(n), "amount": 1.0} for i in range(n)]
+    return os_, cs
 
-# 2. Cách hash-index
-t = time.perf_counter()
-by_id = {c["id"]: c for c in customers}
-fast = [by_id[o["customer_id"]] for o in orders]
-print("hash index:", round(time.perf_counter() - t, 4), "s")
+def timed(fn, *args):
+    t = time.perf_counter()
+    rows, work = fn(*args)
+    return rows, work, (time.perf_counter() - t) * 1000
 
-# 3. Topological sort trong 10 dòng — xếp thứ tự các bước pipeline:
-deps = {"report": {"clean"}, "clean": {"extract"}, "dashboard": {"report"}, "extract": set()}
-order, done = [], set()
-while len(order) < len(deps):
-    ready = [k for k, v in deps.items() if v <= done and k not in done]
-    if not ready: raise SystemExit("cycle!")   # thử thêm: deps["extract"] = {"dashboard"}
-    order += ready; done |= set(ready)
-print("run order:", order)
+print(f"{'rows':>6} | {'nested checks':>13} {'ms':>7} | {'hash steps':>10} {'ms':>5}")
+for n in (2_000, 4_000, 8_000):
+    o, c = fake(n)
+    r1, w1, t1 = timed(join_nested, o, c)
+    r2, w2, t2 = timed(join_hash, o, c)
+    assert r1 == r2
+    print(f"{n:>6} | {w1:>13,} {t1:>7.0f} | {w2:>10,} {t2:>5.1f}")
 ```
 
-Kết quả mong đợi: nested loop tốn vài giây; hash index tốn vài mili-giây — nước đi O(n²) → O(n), cảm nhận trên chính máy bạn. Bước 3 in ra một thứ tự chạy hợp lệ; thêm vòng lặp gợi ý vào và nó chết với `cycle!` — chính xác lý do Airflow từ chối DAG có vòng.
+**Output** (chỉ phần mới):
+
+```text
+  rows | nested checks      ms | hash steps    ms
+  2000 |     2,024,847      70 |      4,000   0.4
+  4000 |     8,048,878     278 |      8,000   0.9
+  8000 |    32,205,933    1122 |     16,000   2.2
+```
+
+**Để ý:** ở 8.000 dòng, nested loop so sánh 32 triệu lần, còn hash index chỉ tốn 16.000 bước. Lệnh `assert` không báo lỗi, tức là hai cách trả về cùng kết quả. Số mili giây trên máy bạn sẽ khác, nhưng số đếm thì trùng khớp.
+
+## Lỗi hay gặp: dựng index bên trong vòng lặp
+
+Dict chỉ nhanh khi được dựng một lần. Đặt lệnh dựng vào trong vòng lặp thì đơn nào cũng phải trả giá một lượt duyệt toàn bộ khách hàng.
+
+```python
+
+def join_hash_wrong(orders, customers):
+    out = []
+    for o in orders:
+        by_id = {c["id"]: c for c in customers}   # BUG: rebuilt for every order
+        out.append((o["id"], by_id[o["customer_id"]]["name"]))
+    return out, len(orders) * (len(customers) + 1)
+
+o, c = fake(8_000)
+for fn in (join_nested, join_hash_wrong, join_hash):
+    _, work, ms = timed(fn, o, c)
+    print(f"{fn.__name__:<16} work={work:>11,}  {ms:>6.0f} ms")
+```
+
+**Output:**
+
+```text
+join_nested      work= 32,205,933    1137 ms
+join_hash_wrong  work= 64,008,000    1650 ms
+join_hash        work=     16,000       2 ms
+```
+
+**Cách sửa:** đưa dòng `by_id = ...` lên trên vòng lặp. Bản lỗi còn chậm hơn cả nested loop, vì lần dựng lại nào cũng đi qua hết danh sách khách hàng.
+
+## Tóm tắt
+
+- Gặp "với mỗi X, tìm Y của nó" bằng vòng lặp lồng nhau là O(n·m). Đó là tín hiệu để dùng hash map.
+- Dựng một dict theo cột join một lần, rồi tra cho từng dòng: O(n+m).
+- Index chỉ nhanh khi được dựng bên ngoài vòng lặp.
+
+**Thử ngay:** trước khi chạy, hãy đoán cột `nested checks` nếu mọi đơn đều trỏ tới khách `0`. Đổi `random.randrange(n)` thành `0` rồi chạy để kiểm tra.
 
 ## Tự kiểm tra
 
-1. Report của bạn join orders với customers bằng loop lồng loop và tốn nhiều phút. Nước đi sửa một phát là gì, và tool nào làm đúng việc đó ở quy mô database?
-2. Composite index trên `(country, city)` không tăng tốc `WHERE city = 'Hanoi'`. Cấu trúc nào giải thích vì sao?
-3. Định nghĩa pipeline của đồng đội fail với "cycle detected." Về mặt cấu trúc nghĩa là gì, và vì sao không có cách sửa nào ngoài phá vòng?
+1. Phép join mất 1 giây ở 8.000 dòng. Với 16.000 dòng, nested loop mất khoảng bao lâu? Còn hash index?
+2. Bạn chỉ cần biết id đơn hàng nào bị trùng, không cần biết khách nào. Bạn dùng cấu trúc gì?
 
 <details><summary>Xem đáp án</summary>
 
-1. Dựng hash index một lần (`{id: customer}`), rồi tra theo từng order — O(n·m) thành O(n+m). Hash join của database làm chính xác nước đi này khi join hai bảng.
-2. B-tree: nó sắp theo `country` trước, `city` sau. Các key cùng city rải rác khắp mọi country, nên cây không thu hẹp được phạm vi tìm — cấu trúc, chứ không phải database, đặt ra luật này.
-3. Graph phụ thuộc có vòng (A cần B cần A), nên không tồn tại thứ tự topo — nghĩa đen là không có chuỗi nào để mọi bước chạy sau dependency của nó. Không phải bài toán tuning; bản thân định nghĩa tự mâu thuẫn.
+1. Nested loop mất khoảng 4 giây: mỗi bên gấp đôi số dòng thì số lần so sánh gấp bốn. Hash index mất khoảng 4–5 ms, vì khối lượng việc chỉ gấp đôi.
+2. Một `set`, tức hash map chỉ có key mà không có value. `if o["id"] in seen` là một lần probe, còn `seen.add(o["id"])` lưu id lại.
 
 </details>
 
-## Điều cần nhớ
-
-- Năm cấu trúc phủ cả sự nghiệp: array (hàng), hash map (theo tên), tree (phân cấp/thứ tự), graph (phụ thuộc), queue (xếp hàng).
-- Cú thắng thực dụng lớn nhất là một nước đi: thay "tìm kiếm trong vòng loop" bằng "dựng hash index, rồi tra" — O(n²) → O(n).
-- Database index là B-tree; orchestrator là graph + topological sort; Kafka là queue bền. Tool chính là cấu trúc, phóng to lên.
-- Kỹ năng = nhận ra bài toán của mình bí mật là cấu trúc nào. Bảng ở trên là toàn bộ bí kíp.
+**Đọc thêm:** ba ý trong bản cũ của bài này sẽ có bài riêng ở phần sau. Database index (B-tree) và truy vấn theo khoảng. Vòng phụ thuộc và topological sort. Queue để tách bên sinh dữ liệu khỏi bên xử lý.
 
 *Tiếp theo — Phần 4: Big-O là tư duy, không phải mẹo phỏng vấn.*

@@ -1,6 +1,6 @@
 ---
-title: 'SQL for Data Engineers: Beyond SELECT'
-description: 'The four SQL skills that carry a data engineering career: joins you can trust, window functions, CTEs, and aggregation patterns — with the classic traps.'
+title: 'SQL for Data Engineers: Find the Top Customer in Each Country'
+description: 'Answer one real business question with JOIN, then a CTE, then a window function, on a 5-row SQLite table. Real output at every step, in about 60 lines of Python.'
 date: 2026-07-28
 category: Data
 tags: [de-roadmap, sql, database]
@@ -11,162 +11,225 @@ cover: images/s02-p02-hero.png
 part: 2
 ---
 
-Here is an unpopular truth: seniors don't outgrow SQL — they write *more* of it, on bigger data, with higher stakes. SQL is the one language every warehouse, lakehouse, and BI tool agrees on. This part covers the four skills that turn "I know SQL" into "I trust my SQL": joins, window functions, CTEs, and aggregation patterns.
+A manager asks: "Who is our top-spending customer in each country?" You will answer with three SQL tools, one per step: JOIN, CTE, window function. You need basic SELECT, WHERE and GROUP BY, plus Python 3. SQLite ships with Python, so you install nothing.
 
-## What you'll learn
+## What you will build
 
-- Write joins that never silently duplicate or drop rows.
-- Use the three window-function patterns that cover most daily DE work.
-- Structure complex queries with CTEs so a teammate can read them.
-- Choose between WHERE, HAVING, and FILTER without guessing.
+This is the final answer your query prints: one row per country, with the top customer and their paid total.
 
-**Prerequisites:** basic SELECT/WHERE/GROUP BY. Part 1 for where SQL fits in the roadmap.
-
-All examples use a generic shop schema: `orders(id, customer_id, status, amount, created_at)` and `customers(id, name, country)`.
-
-## 1. Joins you can trust
-
-Everyone knows `INNER JOIN` vs `LEFT JOIN`. Data engineers get burned by two subtler things:
-
-**Fan-out.** Join a table to a one-to-many neighbor and your row count multiplies:
-
-```sql
--- Looks innocent; doubles revenue for customers with 2+ orders
-SELECT c.id, SUM(o.amount)
-FROM customers c
-LEFT JOIN orders o ON o.customer_id = c.id
-GROUP BY c.id;
--- Fine. But add a second one-to-many join (e.g. payments) in the same query
--- and SUM(o.amount) silently multiplies. Aggregate each side FIRST, then join.
+```text
+country | name | total
+SG | Chloe | 25.0
+VN | Binh | 70.0
 ```
 
-Rule of thumb: **aggregate before you join** when combining two one-to-many relationships. If a total ever looks "too big", suspect fan-out first.
+Each step shrinks the data until only the answer is left:
 
-**NULL logic in anti-joins.** "Customers with no orders":
-
-```sql
--- Trap: returns ZERO rows if orders.customer_id has any NULL
-SELECT * FROM customers
-WHERE id NOT IN (SELECT customer_id FROM orders);
-
--- Safe and optimizer-friendly
-SELECT c.* FROM customers c
-WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);
+```mermaid
+flowchart LR
+  A["orders: 5 rows<br/>customers: 3 rows"] -- "JOIN + status = 'paid'<br/>→ 4 rows" --> B["paid"]
+  B -- "GROUP BY customer<br/>→ 3 rows" --> C["totals<br/>Binh 70, An 50, Chloe 25"]
+  C -- "RANK() per country<br/>keep rnk = 1" --> D["answer: 2 rows<br/>SG Chloe, VN Binh"]
 ```
 
-`NOT IN` + a single `NULL` = empty result, no error, no warning. `NOT EXISTS` is the professional's anti-join.
+## Four words you need
 
-## 2. Window functions: the superpower
+| Term | Meaning in one line |
+|---|---|
+| **JOIN** | Glue two tables together on a matching key, such as `orders.customer_id = customers.id`. |
+| **CTE** | A named sub-query written with `WITH name AS (...)`. Later steps read it like a table. |
+| **Window function** | Computes over a group of rows but keeps every row, unlike `GROUP BY`. |
+| **PARTITION BY** | Splits rows into groups for a window function. Here: one group per country. |
 
-A window function computes across related rows **without collapsing them**. Three patterns cover 90% of real usage:
+## 1. JOIN: put a name and a country on each order
 
-**Latest row per group** — the most-written query in data engineering:
+**Input.** Two small tables. Order 105 was cancelled.
 
-```sql
-SELECT * FROM (
-  SELECT o.*,
-         ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC) AS rn
+| orders.id | customer_id | amount | status |
+|---|---|---|---|
+| 101 | 1 | 50.0 | paid |
+| 102 | 2 | 30.0 | paid |
+| 103 | 2 | 40.0 | paid |
+| 104 | 3 | 25.0 | paid |
+| 105 | 1 | 60.0 | cancelled |
+
+| customers.id | name | country |
+|---|---|---|
+| 1 | An | VN |
+| 2 | Binh | VN |
+| 3 | Chloe | SG |
+
+**Code.** Save this as `top_customer.py`. The `show()` helper prints any query as a small table.
+
+```python
+import sqlite3
+
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, country TEXT);
+CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount REAL, status TEXT);
+INSERT INTO customers VALUES (1, 'An', 'VN'), (2, 'Binh', 'VN'), (3, 'Chloe', 'SG');
+INSERT INTO orders VALUES
+  (101, 1, 50.0, 'paid'),
+  (102, 2, 30.0, 'paid'),
+  (103, 2, 40.0, 'paid'),
+  (104, 3, 25.0, 'paid'),
+  (105, 1, 60.0, 'cancelled');
+""")
+
+def show(sql):
+    cur = db.execute(sql)
+    print(" | ".join(d[0] for d in cur.description))
+    for row in cur:
+        print(" | ".join(str(v) for v in row))
+
+# Step 1: put the customer's name and country next to each paid order
+show("""
+SELECT o.id, c.name, c.country, o.amount
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'paid'
+ORDER BY o.id
+""")
+```
+
+**Output:**
+
+```text
+id | name | country | amount
+101 | An | VN | 50.0
+102 | Binh | VN | 30.0
+103 | Binh | VN | 40.0
+104 | Chloe | SG | 25.0
+```
+
+**Notice:** 4 rows, not 5. Order 105 is gone because of `status = 'paid'`. Without that filter An would total 110 and win VN by mistake.
+
+## 2. CTE: name the join, then total it per customer
+
+**Code.** Add this to the end of `top_customer.py`. The join from step 1 now has a name, `paid`, and the next query reads it like a table.
+
+```python
+# Step 2: name the join, then total it per customer
+show("""
+WITH paid AS (
+  SELECT c.name, c.country, o.amount
   FROM orders o
-) t
-WHERE rn = 1;   -- each customer's most recent order
-```
-
-This is also how you **deduplicate**: partition by the business key, order by "which copy wins", keep `rn = 1`.
-
-**Running totals:**
-
-```sql
-SELECT created_at::date AS day,
-       SUM(amount) OVER (ORDER BY created_at::date) AS revenue_to_date
-FROM orders;
-```
-
-**Compare to the previous row** (`LAG`) — growth rates, gaps between events, session detection:
-
-```sql
-SELECT customer_id, created_at,
-       created_at - LAG(created_at) OVER (PARTITION BY customer_id ORDER BY created_at) AS gap
-FROM orders;
-```
-
-Mental model: `PARTITION BY` = who you compare with; `ORDER BY` = the timeline; the frame = how far you look. If you learn one thing deeply from this post, make it window functions — they replace pages of self-join gymnastics.
-
-## 3. CTEs: SQL that reads like paragraphs
-
-A `WITH` clause (CTE) names each step of your logic:
-
-```sql
-WITH monthly AS (
-  SELECT date_trunc('month', created_at) AS month, SUM(amount) AS revenue
-  FROM orders
-  WHERE status = 'completed'
-  GROUP BY 1
-),
-with_growth AS (
-  SELECT month, revenue,
-         revenue - LAG(revenue) OVER (ORDER BY month) AS growth
-  FROM monthly
+  JOIN customers c ON c.id = o.customer_id
+  WHERE o.status = 'paid'
 )
-SELECT * FROM with_growth WHERE growth < 0;   -- months that shrank
+SELECT name, country, SUM(amount) AS total
+FROM paid
+GROUP BY name, country
+ORDER BY country, total DESC
+""")
 ```
 
-Compare that to the same logic as nested subqueries — the CTE version reads top-to-bottom like prose. This matters more than it seems: **in a data team, SQL is read 10× more often than it is written**, in code review, in debugging at 2 a.m., in "where does this number come from?". dbt models are essentially CTEs promoted to files.
+**Output:**
 
-One caveat: in some engines a CTE used twice may be computed twice. If a CTE is expensive and reused, check your engine's behavior (`EXPLAIN` — Part 8 of the SQL Mastery series goes deep).
-
-## 4. Aggregation patterns
-
-Two tricks that appear in almost every real report:
-
-**Conditional aggregation** — pivot without pivoting:
-
-```sql
-SELECT customer_id,
-       COUNT(*) FILTER (WHERE status = 'completed') AS completed,
-       COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled,
-       SUM(amount) FILTER (WHERE status = 'completed') AS revenue
-FROM orders
-GROUP BY customer_id;
--- Engines without FILTER: SUM(CASE WHEN status = 'completed' THEN amount END)
+```text
+name | country | total
+Chloe | SG | 25.0
+Binh | VN | 70.0
+An | VN | 50.0
 ```
 
-**WHERE vs HAVING** — filter rows before grouping, filter groups after:
+**Notice:** Binh's two orders (30 + 40) became one row of 70. We now have one row per customer, but nothing says who is first in each country yet.
 
-```sql
-SELECT customer_id, SUM(amount) AS total
-FROM orders
-WHERE status = 'completed'      -- rows first
-GROUP BY customer_id
-HAVING SUM(amount) > 1000;      -- groups after
+## 3. Window function: rank inside each country
+
+**Code.** Add one more step. `totals` is the query from step 2. `ranked` adds a rank that restarts for every country.
+
+```python
+# Step 3: rank customers inside each country
+show("""
+WITH paid AS (
+  SELECT c.name, c.country, o.amount
+  FROM orders o
+  JOIN customers c ON c.id = o.customer_id
+  WHERE o.status = 'paid'
+),
+totals AS (
+  SELECT name, country, SUM(amount) AS total
+  FROM paid
+  GROUP BY name, country
+),
+ranked AS (
+  SELECT name, country, total,
+         RANK() OVER (PARTITION BY country ORDER BY total DESC) AS rnk
+  FROM totals
+)
+SELECT * FROM ranked ORDER BY country, rnk
+""")
 ```
 
-Putting a row condition in `HAVING` gives the right answer at 10× the cost; putting a group condition in `WHERE` gives an error — or worse, a wrong query you rewrite until it "works".
+**Output:**
 
-## Practice (30 minutes)
+```text
+name | country | total | rnk
+Chloe | SG | 25.0 | 1
+Binh | VN | 70.0 | 1
+An | VN | 50.0 | 2
+```
 
-- Rebuild every example on a scratch PostgreSQL (one `docker run postgres` away).
-- Take a dashboard number at work and reproduce it from raw tables — you will meet fan-out, NULLs, and timezone pain in one exercise.
-- Read query plans casually (`EXPLAIN`) even before you understand every node; familiarity compounds.
+**Notice:** all 3 rows are still here. A window function adds a column and drops nothing. The rank starts again at 1 for VN because of `PARTITION BY country`.
+
+Now replace the last line with `SELECT country, name, total FROM ranked WHERE rnk = 1 ORDER BY country`:
+
+```text
+country | name | total
+SG | Chloe | 25.0
+VN | Binh | 70.0
+```
+
+**Notice:** that is the answer from the top of the page. The filter `rnk = 1` works only because `ranked` is its own CTE.
+
+## Common mistake: filtering on the rank in the same SELECT
+
+It looks shorter to do everything in one query:
+
+```python
+show("""
+SELECT name, country, SUM(amount) AS total,
+       RANK() OVER (PARTITION BY country ORDER BY SUM(amount) DESC) AS rnk
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'paid' AND rnk = 1
+GROUP BY name, country
+""")
+```
+
+**Output:**
+
+```text
+Traceback (most recent call last):
+  …
+sqlite3.OperationalError: misuse of aliased window function rnk
+```
+
+**Fix:** `WHERE` runs before window functions are computed, so the rank does not exist yet. Compute it in a CTE, then filter in the outer query, as step 3 does.
+
+## Recap
+
+- JOIN brings the columns together. Filter bad rows, such as cancelled orders, at this step.
+- CTEs give each step a name, so the query reads from top to bottom.
+- `RANK() OVER (PARTITION BY ...)` ranks within groups and keeps every row. Filter the rank one level up.
+
+**Try it:** change order 101 to `70.0`, so An and Binh tie. Predict how many VN rows `rnk = 1` returns, then run it. Next, swap `RANK()` for `ROW_NUMBER()` and predict again.
 
 ## Check yourself
 
-1. You joined `orders` to a `payments` table and total revenue doubled. What happened, and what's the 10-second diagnostic?
-2. `WHERE`, `HAVING`, `FILTER` — which one runs before grouping, which after, and which aggregates conditionally?
-3. When does `ROW_NUMBER()` beat `GROUP BY` for "latest record per customer"?
+1. Why does step 1 filter on `status = 'paid'` before totalling, and not after?
+2. Why can't `GROUP BY country` with `MAX(total)` replace the window function?
+3. Your SQLite raises `near "(": syntax error` on `OVER (`. What is the likely cause?
 
 <details><summary>See answers</summary>
 
-1. Fan-out: some orders have multiple payment rows, so each order row duplicated per payment. Diagnostic: compare `COUNT(*)` before and after the join — if it grew, you have fan-out; fix by pre-aggregating payments to one row per order.
-2. `WHERE` filters rows before grouping; `HAVING` filters groups after aggregation; `FILTER (WHERE ...)` aggregates conditionally inside one pass.
-3. When you need the whole latest row (all columns), not just an aggregate: `ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at DESC)` then `WHERE rn = 1` — a GROUP BY can only give you the max timestamp, not the row that owns it.
+1. After `SUM()` the status is gone: An's row would already be 110. Rows must be filtered before they are added up.
+2. `MAX(total)` gives you 70 for VN but not the name that owns it. The window function keeps the whole row, so you get the name and the total together.
+3. The SQLite library is older than 3.25, the version that added window functions. Check with `python3 -c "import sqlite3; print(sqlite3.sqlite_version)"`.
 
 </details>
 
-## Key takeaways
-
-- Aggregate before joining when two one-to-many joins meet — fan-out silently inflates totals.
-- Use `NOT EXISTS`, never `NOT IN`, for anti-joins — one NULL empties your result.
-- Window functions (latest-per-group, running totals, `LAG`) replace pages of workarounds — learn them deeply.
-- CTEs make SQL read like prose, and SQL is read far more than it is written.
+**Read more:** join fan-out (totals that double), `NOT IN` with NULLs, running totals and `LAG`, and conditional aggregation with `FILTER` each get their own lesson later.
 
 *Next up — Part 3: Python for Data Engineers: the Working Toolkit.*
