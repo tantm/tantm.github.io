@@ -119,4 +119,4 @@ Kết quả mong đợi: bước 1 thường là chỗ bất ngờ — các team
 - Latency tách thành first-token (stream — cú chữa miễn phí) và thời gian pipeline (song song hoá chuỗi, batch phần không-tương-tác ở nửa giá).
 - Provider là một dependency: timeout, backoff, idempotency, queue cho spike, và đường degradation quyết sẵn — đo, tag, và eval như mọi thứ khác trong series.
 
-*Tiếp theo — Phần 14: Senior AI Engineer: kiến trúc, security, trách nhiệm — hồi kết của series.*
+*Tiếp theo — Phần 14: Senior AI Engineer: kiến trúc, security, trách nhiệm.*

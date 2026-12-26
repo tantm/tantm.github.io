@@ -138,4 +138,4 @@ Kết quả mong đợi: bước 1 là khoảnh khắc thói quen này tự tr�
 - Tự phát metric business, vẽ percentile thay vì trung bình, và giữ dashboard ở một màn RED/USE mỗi service.
 - Alarm theo triệu chứng người dùng, mọi cú page phải hành động được, alarm cả sự vắng mặt, và đặt log retention từ ngày đầu — một hệ monitoring bạn đã học cách phớt lờ nguy hiểm hơn là không có.
 
-*Tiếp theo — Phần 11: Infrastructure as Code với Terraform.*
+*Tiếp theo — Phần 11: Infrastructure as Code: Terraform trên AWS.*

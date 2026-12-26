@@ -1,6 +1,6 @@
 ---
-title: 'Chuyện gì xảy ra khi bạn gõ một URL'
-description: 'DNS, TCP, TLS, HTTP — vở kịch bốn màn sau mỗi request, các status code kể chuyện, và những cờ curl biến networking từ truyền miệng thành đo đạc.'
+title: 'Nhìn tận mắt từng byte của một HTTP request'
+description: 'Dựng web server ở localhost, tự tay gửi request qua một socket thô và đọc từng byte server trả về. Sau đó xem 404 và keep-alive trông ra sao trên đường truyền. Chỉ dùng Python standard library, không cần internet.'
 date: 2026-07-31
 category: Developer
 tags: [cs-foundations, networking, http]
@@ -11,131 +11,220 @@ cover: images/s01-p06-hero.png
 part: 6
 ---
 
-Mọi hệ thống bạn xây từ giờ đều là hệ phân tán — nghĩa là mọi con bug không tái hiện được ở local nhiều khả năng sống trong network. Phần này đi bộ qua câu hỏi phỏng vấn kinh điển một cách thật thà: bạn gõ `https://example.com/orders` và nhấn Enter. Bốn màn kịch nối nhau, mỗi màn có kiểu hỏng riêng.
+Trình duyệt và các thư viện HTTP giấu kín request. Bài này cho bạn tự gõ một request, gửi qua socket và đọc từng byte trả về. Xong bài, 404 hay chuyện dùng lại connection sẽ không còn bí ẩn. Yêu cầu: biết Python cơ bản. Mọi thứ chạy ngay trên máy local.
 
-## Bạn sẽ học được gì
+## Bạn sẽ dựng được gì
 
-- Kể lại được bốn màn kịch giữa lúc nhấn Enter và lúc thấy phản hồi.
-- Phân biệt vấn đề DNS với vấn đề TCP với server chậm, bằng một câu lệnh.
-- Đọc HTTP status code như chỉ dẫn về việc ai phải sửa cái gì.
-- Dùng `curl -w` làm ống nghe gán độ trễ về đúng màn kịch gây ra nó.
+Một script `peek.py`. Script bật web server ở `localhost`, gửi byte thô vào và in ra những gì nhận lại. Hai dòng cuối cho thấy một connection chở cả hai request:
 
-**Cần biết trước:** Không cần gì — bài này tự đứng được. Phần 5 có ích cho ca "server đang suy nghĩ".
-
-## 1. DNS: tên thành số
-
-Máy tính định tuyến bằng IP; con người nhớ tên. **DNS** bắc cầu: máy bạn hỏi resolver "`example.com` ở đâu?" và nhận về một IP — sau khi resolver đi bộ qua hệ phân cấp (root → `.com` → name server của chính domain) ở lần hỏi nguội, hoặc trả lời tức thì từ **cache** ở lần hỏi ấm.
-
-Caching là toàn bộ tính cách của DNS. Mỗi record mang một **TTL** (time to live — "tin đáp án này trong N giây"). Vì thế các thay đổi DNS "lan truyền" chậm: chẳng có gì lan truyền cả, các cache chỉ hết hạn theo nhịp riêng của chúng.
-
-Ba hệ quả bạn sẽ gặp thật. TTL thấp là thứ khiến các cú cutover traffic khả thi. Cache cũ là lý do "máy em chạy mà máy khách không chạy". Và `dig example.com` là bài test hai giây tách "vấn đề DNS" khỏi "mọi thứ còn lại" — ngã ba đầu tiên của mọi cuộc debug kết nối.
-
-## 2. TCP: cuộc trò chuyện đáng tin trên một thế giới không đáng tin
-
-Internet làm rơi, đảo thứ tự và nhân bản gói tin như cơm bữa. **TCP** dựng một dòng byte đáng tin bên trên: cú bắt tay ba bước trứ danh (SYN → SYN-ACK → ACK) mở cuộc trò chuyện, số thứ tự khôi phục trật tự, acknowledgement kích hoạt gửi lại thứ đã mất.
-
-Hai sự thật đáng giá lúc đi làm:
-
-- **Cú bắt tay tốn một vòng khứ hồi trước khi bất kỳ dữ liệu nào chảy** — và vòng khứ hồi là đơn vị tiền tệ của network (bảng latency Phần 2: ~ms cùng region, ~150 ms+ xuyên đại dương). Đây là lý do *tái sử dụng* connection (keep-alive, connection pool) là cú thắng hiệu năng rẻ nhất trong code có network, và lý do N+1 query của Phần 4 đau đến thế: n+1 cuộc trò chuyện, không chỉ n+1 câu hỏi.
-- **Port gọi tên người đối thoại**: IP tìm ra cái máy, port tìm ra process (thế giới file-descriptor của Phần 5 — một socket *chính là* một fd). `443` cho HTTPS, `5432` cho PostgreSQL; "connection refused" = máy tới được, không ai nghe ở port đó; còn *timeout* = nhiều khả năng một firewall đang lặng lẽ nuốt gói tin (security group của S04-P03, nhìn từ phía client).
-
-## 3. TLS: phong bì bọc thép
-
-HTTPS là HTTP nằm trong **TLS**. Hai việc xảy ra trong cú bắt tay TLS, trả lời hai câu hỏi khác nhau:
-
-- **Mã hoá** — không ai trên đường đi đọc hay sửa được bytes. Toán khoá công khai thoả thuận session key; mã hoá đối xứng gánh phần việc nặng.
-- **Xác thực** — bạn đang nói chuyện với `example.com` *thật*: server trình một **certificate**, được ký bởi một certificate authority mà máy bạn đã tin sẵn, chuỗi lên tận root tin cậy.
-
-Thông thạo thực dụng nghĩa là đọc đúng các *lỗi* TLS, vì mỗi lỗi tự khai thủ phạm: *certificate hết hạn* (ai đó quên gia hạn — lý do cả ngành chuyển sang auto-renew), *hostname mismatch* (cert cấp cho `www`, bạn gọi domain trần), *unknown authority* (self-signed, hoặc một proxy công ty đang giải-mã-mã-lại traffic của bạn — đó là TLS đang chạy đúng thiết kế: từ chối kẻ đứng giữa không đáng tin). Điều tuyệt đối không làm: tắt verify (`verify=false`) để "sửa" — làm thế là giữ phần mã hoá nhưng vứt phần xác thực, đúng cái nửa chặn giả mạo.
-
-## 4. HTTP: rốt cuộc cũng tới câu hỏi
-
-Sau DNS, TCP và TLS, câu hỏi thật sự là văn bản trơn (về mặt khái niệm): một **method** và path, headers, body tuỳ chọn — được trả lời bằng **status code**, headers, và body. Hai kỹ năng đọc-viết:
-
-**Status code như lời dẫn chuyện** — chữ số đầu nói *lỗi của ai*:
-
-| Lớp | Nghĩa | Những mã dạy khôn |
-|---|---|---|
-| 2xx | thành công | `201` đã tạo, `204` xong-không-có-gì-để-kể |
-| 3xx | đi chỗ khác | `301` dọn nhà vĩnh viễn (cache được!) vs `302` tạm thời |
-| 4xx | lỗi của **bạn** | `401` anh là ai, `403` biết anh rồi và không, `404`, `429` chậm thôi |
-| 5xx | lỗi của **họ** | `500` sập, `502`/`504` proxy không với tới hoặc chờ hết kiên nhẫn với backend |
-
-Cú tách 4xx/5xx là câu triage đầu tiên của mọi sự cố API — và riêng `502/504` chỉ tay vào *khoảng giữa* các service: gateway ổn, thứ đằng sau nó thì không (các sự cố Phần 5 hay trú ở đó).
-
-**Method như hợp đồng**: `GET` để đọc (retry an toàn, cache được), `PUT`/`DELETE` idempotent theo hợp đồng (lại từ khoá của S02-P03 — retry an toàn), `POST` thì *không* — vì thế form thanh toán sợ cú double-click, và logic retry phải thuộc mặt động từ.
-
-## 5. Ống nghe: curl
-
-Truyền miệng bảo "network chậm." Đo đạc bảo *màn nào* chậm:
-
-```bash
-curl -s -o /dev/null -w \
-  "dns %{time_namelookup}s  tcp %{time_connect}s  tls %{time_appconnect}s \
-   first-byte %{time_starttransfer}s  total %{time_total}s\n" \
-  https://example.com/orders
+```text
+b'GET /orders.json HTTP/1.1' -> b'HTTP/1.0 200 OK'
+b'GET /nope.json HTTP/1.1' -> b'HTTP/1.0 404 File not found'
+b'POST /orders.json HTTP/1.1' -> b"HTTP/1.0 501 Unsupported method ('POST')"
+port 8765: 1 response(s) on 1 connection, b'HTTP/1.0 200 OK'
+port 8766: 2 response(s) on 1 connection, b'HTTP/1.1 200 OK'
 ```
 
-Một dòng, và mỗi màn kịch nhận một con số:
+## Năm thuật ngữ cần biết
 
-- **DNS chậm** → chuyện resolver hoặc TTL.
-- **TCP chậm** → khoảng cách hoặc mất gói.
-- **TLS chậm** → phí bắt tay; hãy tái sử dụng connection.
-- **Khoảng trống dài tới first byte** → *server đang suy nghĩ*. Vấn đề chẳng nằm ở network.
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **Socket** | Đường ống byte hai chiều giữa hai chương trình. Ở đây là giữa script `peek.py` và server. |
+| **Request line** | Dòng đầu tiên client gửi: method, path, version. Ví dụ `GET /orders.json HTTP/1.1`. |
+| **Status line** | Dòng đầu tiên server trả về: version, mã, lý do. Ví dụ `HTTP/1.0 200 OK`. |
+| **Header** | Mỗi dòng `Tên: giá trị` sau dòng đầu. Một dòng trống đánh dấu hết header. |
+| **Keep-alive** | Server giữ connection mở sau khi trả lời, nên request sau khỏi phải dựng connection lại. |
 
-Thêm `-v` để xem trọn vở kịch có phụ đề. Đừng bao giờ thêm `-k` — xem mục 3. Tab Network trên browser cho cùng cái waterfall theo từng resource: cùng kỹ năng đọc, khác bộ trang phục.
+## 1. Tự gửi request và đọc phản hồi
 
-## Thực hành (20 phút — đo cả bốn màn, rồi phá từng màn)
+**Input.** Một file để server phục vụ, `site/orders.json`, gồm hai đơn hàng:
 
-Mọi thứ ở đây chạy từ terminal với `curl` và `dig`. Mỗi lệnh chứng minh một tuyên bố ở trên:
-
-```bash
-# 1. Bốn màn kịch, mỗi màn một con số
-curl -s -o /dev/null -w \
- "dns %{time_namelookup}s  tcp %{time_connect}s  tls %{time_appconnect}s  ttfb %{time_starttransfer}s  total %{time_total}s\n" \
- https://example.com/
-
-# 2. DNS là cái cache có đồng hồ — nhìn TTL, rồi xem nó đếm ngược
-dig +noall +answer example.com          # để ý con số TTL
-sleep 5; dig +noall +answer example.com # cùng đáp án, TTL nhỏ hơn: chẳng có gì "lan truyền"
-
-# 3. Tái dùng connection: trả phí bắt tay TLS một lần thay vì ba lần
-curl -s -o /dev/null -w "một request tổng %{time_total}s\n" https://example.com/
-curl -s -o /dev/null -o /dev/null -o /dev/null -w "ba request, tái dùng: %{time_total}s\n" \
-     https://example.com/ https://example.com/ https://example.com/
-
-# 4. Cố tình phá từng màn và ĐỌC lỗi, đừng đoán cảm tính
-curl -sS https://no-such-host-xyz.example/ 2>&1 | head -2      # DNS: could not resolve host
-curl -sS --max-time 5 https://example.com:81/ 2>&1 | head -2   # TCP: timeout, không ai trả lời
-curl -sS https://expired.badssl.com/ 2>&1 | head -3            # TLS: lỗi certificate — đọc nó, ĐỪNG thêm -k
-
-# 5. Status code là chỉ dẫn về việc ai phải sửa cái gì
-for u in https://example.com/ https://example.com/nope; do
-  echo -n "$u → "; curl -s -o /dev/null -w "%{http_code}\n" "$u"
-done
+```json
+[{"id": 1, "amount": 10.0}, {"id": 2, "amount": 20.0}]
 ```
 
-Kết quả mong đợi: bước 1 gán độ trễ của bạn về một màn cụ thể thay vì về "network". Bước 2 cho thấy TTL đếm ngược giữa hai đáp án giống hệt — đó chính là cơ chế mà người ta gọi là lan truyền. Ở bước 3, lượt ba request tốn ít hơn hẳn ba lần một request, vì phí bắt tay TLS chỉ trả một lần; riêng sự thật đó là lý do connection pooling tồn tại. Bước 4 cho bạn ba dòng lỗi *khác nhau rõ rệt* — không resolve được, timeout, và lỗi certificate — và học đọc chúng là thứ biến "trang web sập rồi" thành một chẩn đoán. Lỗi certificate là cái đáng ngồi lại lâu nhất: `-k` làm nó biến mất mà không làm nó an toàn.
+Byte đi qua lại như sau:
+
+```mermaid
+sequenceDiagram
+  participant C as peek.py
+  participant S as http.server :8765
+  C->>S: GET /orders.json HTTP/1.1, Host: localhost, dòng trống
+  S-->>C: HTTP/1.0 200 OK, Content-Length: 54, dòng trống
+  S-->>C: 54 byte JSON
+  S--xC: đóng connection
+```
+
+**Code.** Lưu thành `peek.py`. Server chạy trong một thread nền, còn hàm `send()` ghi byte thô vào socket.
+
+```python
+import functools, json, os, socket, threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+# A folder with one file to serve
+os.makedirs("site", exist_ok=True)
+with open("site/orders.json", "w") as f:
+    json.dump([{"id": 1, "amount": 10.0}, {"id": 2, "amount": 20.0}], f)
+
+class Handler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):   # keep the terminal quiet
+        pass
+
+def start(port, handler):
+    app = functools.partial(handler, directory="site")
+    server = ThreadingHTTPServer(("127.0.0.1", port), app)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+def send(port, raw):
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+        s.sendall(raw)
+        data = b""
+        while chunk := s.recv(4096):   # read until the server closes
+            data += chunk
+    return data
+
+def show(label, data):
+    print(label)
+    for line in data.splitlines(keepends=True):
+        print("  ", line)
+
+start(8765, Handler)
+request = b"GET /orders.json HTTP/1.1\r\nHost: localhost\r\n\r\n"
+show("REQUEST", request)
+show("RESPONSE", send(8765, request))
+```
+
+**Output:**
+
+```text
+REQUEST
+   b'GET /orders.json HTTP/1.1\r\n'
+   b'Host: localhost\r\n'
+   b'\r\n'
+RESPONSE
+   b'HTTP/1.0 200 OK\r\n'
+   b'Server: SimpleHTTP/0.6 Python/3.13.12\r\n'
+   b'Date: Sat, 26 Dec 2026 11:27:06 GMT\r\n'
+   b'Content-type: application/json\r\n'
+   b'Content-Length: 54\r\n'
+   b'Last-Modified: Sat, 26 Dec 2026 11:27:06 GMT\r\n'
+   b'\r\n'
+   b'[{"id": 1, "amount": 10.0}, {"id": 2, "amount": 20.0}]'
+```
+
+**Để ý:** cả request chỉ có 3 dòng chữ, dòng nào cũng kết thúc bằng `\r\n`. `Content-Length: 54` khớp đúng body, vì chuỗi JSON dài 54 byte. Ta gửi `HTTP/1.1` nhưng server trả lời bằng `HTTP/1.0`. Bước 3 sẽ cho thấy chi tiết này quan trọng thế nào.
+
+## 2. Đổi một dòng, nhận status khác
+
+**Input.** Vẫn server cũ. Ba request chỉ khác nhau ở dòng đầu.
+
+**Code.** Thêm vào `peek.py`:
+
+```python
+# Same server, three different requests: print only the first line back
+for first_line in [b"GET /orders.json HTTP/1.1",
+                   b"GET /nope.json HTTP/1.1",
+                   b"POST /orders.json HTTP/1.1"]:
+    reply = send(8765, first_line + b"\r\nHost: localhost\r\n\r\n")
+    print(first_line, "->", reply.split(b"\r\n")[0])
+```
+
+**Output:**
+
+```text
+b'GET /orders.json HTTP/1.1' -> b'HTTP/1.0 200 OK'
+b'GET /nope.json HTTP/1.1' -> b'HTTP/1.0 404 File not found'
+b'POST /orders.json HTTP/1.1' -> b"HTTP/1.0 501 Unsupported method ('POST')"
+```
+
+**Để ý:** chữ số đầu cho biết bên nào phải sửa. `404` thuộc nhóm `4xx`: client hỏi một path không tồn tại, nên client phải đổi. `501` thuộc nhóm `5xx`: server không xử lý được `POST`, nên phía server phải đổi. Gửi lại y nguyên thì vẫn nhận đúng câu trả lời cũ.
+
+## 3. Hai request trên cùng một connection
+
+**Input.** Hai request viết liền nhau trên một socket. Ta gửi cho hai server: server mặc định ở port 8765 và một server đặt `HTTP/1.1` ở port 8766.
+
+```mermaid
+sequenceDiagram
+  participant C as peek.py
+  participant A as :8765 HTTP/1.0
+  participant B as :8766 HTTP/1.1
+  C->>A: GET /orders.json, rồi GET /orders.json
+  A-->>C: 200 OK, 54 byte
+  A--xC: đóng, bỏ qua request thứ hai
+  C->>B: GET /orders.json, rồi GET /orders.json + Connection: close
+  B-->>C: 200 OK, 54 byte
+  B-->>C: 200 OK, 54 byte
+  B--xC: đóng, vì client yêu cầu
+```
+
+**Code.** Thêm:
+
+```python
+# Two requests written back to back on ONE connection
+two = (b"GET /orders.json HTTP/1.1\r\nHost: localhost\r\n\r\n"
+       b"GET /orders.json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+
+class KeepAlive(Handler):
+    protocol_version = "HTTP/1.1"   # default is "HTTP/1.0": one request, then close
+
+start(8766, KeepAlive)
+for port in (8765, 8766):
+    reply = send(port, two)
+    print(f"port {port}: {reply.count(b' 200 OK')} response(s) on 1 connection,",
+          reply.split(b"\r\n")[0])
+```
+
+**Output:**
+
+```text
+port 8765: 1 response(s) on 1 connection, b'HTTP/1.0 200 OK'
+port 8766: 2 response(s) on 1 connection, b'HTTP/1.1 200 OK'
+```
+
+**Để ý:** server `HTTP/1.0` lặng lẽ bỏ request thứ hai, không báo lỗi gì. Server `HTTP/1.1` trả lời cả hai trên cùng connection. Client biết response 1 kết thúc ở đâu nhờ đếm đủ số byte trong `Content-Length`. Dùng lại connection thì khỏi dựng TCP mới, vì vậy các HTTP client đều có connection pool.
+
+## Lỗi hay gặp: quên dòng trống
+
+Header chỉ kết thúc khi gặp một dòng trống. Thiếu dòng này, server cứ ngồi chờ thêm header.
+
+```python
+# BUG: no blank line after the last header
+try:
+    send(8765, b"GET /orders.json HTTP/1.1\r\nHost: localhost\r\n")
+except TimeoutError as e:
+    print("client:", type(e).__name__, e)
+```
+
+**Output** (sau 2 giây):
+
+```text
+client: TimeoutError timed out
+```
+
+**Cách sửa:** kết thúc phần header bằng `\r\n\r\n`. Request treo mà không có status code nào thường là do server chưa thấy chỗ hết header.
+
+## Tóm tắt
+
+- HTTP request là chữ thường chạy trên socket: request line, các header, một dòng trống, rồi body nếu có.
+- Chữ số đầu của status line cho biết ai phải sửa: `4xx` là client, `5xx` là server.
+- Có keep-alive thì một connection chở nhiều request, và `Content-Length` đánh dấu chỗ hết mỗi body.
+
+**Thử ngay:** gửi một request duy nhất tới port 8766 nhưng bỏ `Connection: close`. Đoán trước xem `send()` sẽ làm gì, rồi chạy để kiểm tra.
 
 ## Tự kiểm tra
 
-1. `curl -w` cho thấy DNS 0.004s, TCP 0.03s, TLS 0.05s, first byte 2.8s. Vấn đề nằm ở đâu, và bạn đi đọc lại phần nào của series?
-2. Bạn hạ TTL của một DNS record xuống 60 giây, một tiếng trước khi cutover. Vì sao, và chuyện gì đã xảy ra nếu TTL là 86400?
-3. Đồng nghiệp sửa lỗi TLS certificate bằng cách thêm `-k` (hoặc `verify=False`) và request chạy được. Thực chất họ vừa tắt cái gì?
+1. Phản hồi bắt đầu bằng `HTTP/1.1 503 Service Unavailable`. Bên nào cần xử lý trước?
+2. Trên connection keep-alive, làm sao client biết response đầu tiên đã nhận đủ?
+3. Vì sao port 8765 chỉ trả lời một trong hai request?
 
 <details><summary>Xem đáp án</summary>
 
-1. Không phải network — là server. DNS, TCP và TLS đều xong dưới một phần mười giây; 2,8 giây kia là time-to-first-byte, nghĩa là server đang suy nghĩ. Hãy đọc lại Phần 5 (và profile ứng dụng hoặc database của nó), đừng đọc chương networking.
-2. Vì resolver cache đáp án đúng bằng độ dài TTL, và chẳng có gì "lan truyền" — cache chỉ hết hạn. Với TTL 60 giây, client nhận địa chỉ mới trong vòng một phút. Với 86400 (một ngày), một số client sẽ tiếp tục gửi traffic tới địa chỉ cũ tới 24 tiếng sau cutover.
-3. Việc xác minh certificate — phép kiểm rằng server đúng là kẻ nó tự nhận. Kết nối vẫn được mã hoá, nhưng mã hoá với *bất kỳ ai đã trả lời*, và đó chính xác là thứ kẻ chặn đường cần. Cái lỗi đang làm đúng việc của nó; cách sửa là certificate hoặc trust store cho đúng, không bao giờ là `-k`.
+1. Phía server. `5xx` nghĩa là server gặp sự cố. Client có thể thử lại sau, nhưng request của client không sai gì.
+2. Client đọc header, thấy `Content-Length: 54`, rồi đọc đúng 54 byte nữa. Byte nào sau đó thuộc về response kế tiếp.
+3. Mặc định `http.server` nói `HTTP/1.0`. Server đóng connection sau một response, nên không bao giờ đọc tới byte của request thứ hai.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** trước khi các byte này lên đường, DNS phải đổi tên miền thành IP, còn với HTTPS thì TLS bọc socket lại. Mỗi chủ đề sẽ có bài riêng ở phần sau của series.
 
-- Bốn màn mỗi request — DNS (tên có cache), TCP (vòng khứ hồi là tiền tệ), TLS (mã hoá *và* xác thực), HTTP (câu hỏi thật).
-- Tái sử dụng connection; tôn trọng động từ idempotent-hay-không; đọc 4xx là "lỗi mình", 5xx là "lỗi họ", 502/504 là "ở giữa".
-- Lỗi TLS tự khai thủ phạm — sửa nguyên nhân, không bao giờ `verify=false`.
-- `curl -w` với các biến thời gian biến "network chậm" thành "màn 3 chậm" — đo đạc thắng truyền miệng, mọi lần.
-
-*Tiếp theo — Phần 7: Database: 20% kiến thức gánh 80% công việc.*
+*Tiếp theo — Phần 7: Database: một index biến query chậm thành query nhanh.*

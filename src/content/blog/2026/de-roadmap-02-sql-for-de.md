@@ -232,4 +232,4 @@ sqlite3.OperationalError: misuse of aliased window function rnk
 
 **Read more:** join fan-out (totals that double), `NOT IN` with NULLs, running totals and `LAG`, and conditional aggregation with `FILTER` each get their own lesson later.
 
-*Next up — Part 3: Python for Data Engineers: the Working Toolkit.*
+*Next up — Part 3: Python for Data Engineers: a Daily Job You Can Safely Re-run.*

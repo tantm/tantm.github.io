@@ -1,6 +1,6 @@
 ---
-title: 'IaC & Terraform: mental model'
-description: 'Vì sao click console là nợ kỹ thuật, Terraform tư duy thế nào (declare → plan → apply), và lộ trình 12 bài từ resource đầu tiên tới IaC chuẩn production.'
+title: 'IaC & Terraform: tạo, sửa và xoá resource đầu tiên'
+description: 'Bài học đầu tiên trong 15 phút, không cần tài khoản cloud: viết một file Terraform, xem trước mọi thay đổi bằng plan, đổi một giá trị, đọc diff rồi xoá sạch. Có output thật ở từng bước, kèm bản đồ 12 bài của series.'
 date: 2026-08-05
 category: DevOps
 tags: [terraform-iac, terraform, devops]
@@ -11,140 +11,285 @@ part: 1
 cover: images/s12-p01-hero.png
 ---
 
-Ai đó đã dựng hạ tầng cloud của công ty bạn bằng cách click chuột trên web console. Không ai nhớ chính xác họ đã click gì. Giờ mỗi thay đổi đều đáng sợ, và không ai dựng lại được môi trường nếu nó biến mất. **Infrastructure as Code (IaC)** sửa điều này — và Terraform là công cụ phổ biến nhất cho nó. Khoá học này đưa bạn từ resource đầu tiên tới vận hành IaC như một team chuyên nghiệp.
+Bài đầu tiên chạy trọn vòng Terraform ngay trên máy bạn: viết, init, plan, apply, sửa, destroy. Không đụng tới tài khoản cloud nào, nên không tốn tiền và không sợ hỏng gì. Yêu cầu: đã cài Terraform (bài dùng bản 1.14) và biết mở terminal.
 
-## Bạn sẽ học được gì
+## Bạn sẽ dựng được gì
 
-- Giải thích được vì sao "click ops" (quản hạ tầng bằng click console) trở thành nợ kỹ thuật.
-- Mô tả vòng lặp lõi của Terraform: declare → plan → apply.
-- Hiểu "declarative" và "idempotent" nghĩa là gì, kèm ví dụ.
-- Nắm lộ trình 12 bài của khoá.
+Một thư mục nhỏ do Terraform quản lý. Terraform tạo một file config, viết lại file khi đổi một giá trị, và xoá file khi được yêu cầu. Đây là plan sẽ gặp ở bước 3 (đã cắt bớt):
 
-**Cần biết trước:** bài này không cần gì. Từ bài 2, bạn nên có tài khoản AWS free-tier và biết terminal cơ bản. Không cần biết Docker.
+```text
+  # local_file.config must be replaced
+-/+ resource "local_file" "config" {
+      ~ content              = <<-EOT # forces replacement
+            shop=funky-guinea
+          - env=dev
+          + env=staging
+        EOT
+…
+Plan: 1 to add, 0 to change, 1 to destroy.
+```
 
-## 1. Vấn đề: hạ tầng dựng bằng click chuột
+## Năm thuật ngữ cần biết
 
-Click console cho cảm giác nhanh. Cái giá đến sau, dưới 3 hình dạng:
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **Infrastructure as Code (IaC)** | Server, bucket, file được mô tả bằng file text và lưu trong git. |
+| **Provider** | Plugin biết cách tạo một loại tài nguyên. Bài này dùng `local` (file) và `random` (tên ngẫu nhiên). |
+| **Resource** | Một thứ do Terraform quản lý, ví dụ `local_file.config`. |
+| **Plan** | Bản xem trước: Terraform sẽ tạo, sửa hay xoá gì. Lúc này chưa có gì xảy ra. |
+| **State** | File `terraform.tfstate`: bộ nhớ của Terraform về những gì nó đã tạo. |
 
-- **Không có lịch sử.** Ai mở port 8080 trên security group đó? Lúc nào? Vì sao? Console không trả lời.
-- **Không có review.** Code đi qua pull request. Một cú click console đi thẳng vào production, không ai duyệt.
-- **Không dựng lại được.** Nếu môi trường mất — hoặc bạn cần thêm một bản staging — "tài liệu" duy nhất là trí nhớ của ai đó.
+Cả bài là một vòng lặp. Trên mỗi mũi tên là kết quả bạn sẽ thấy:
 
-Nói gọn: hạ tầng quản bằng click là **một hệ thống production không có source code**. IaC trao cho nó source code: bạn mô tả hạ tầng trong file text, lưu vào git, review qua pull request, và để công cụ khiến cloud khớp theo.
+```mermaid
+flowchart LR
+  W["viết main.tf<br/>env=dev"] --> I["init<br/>local v2.9.1<br/>random v3.9.1"]
+  I --> P["plan<br/>2 to add"]
+  P --> A["apply<br/>tạo shop.txt<br/>tên funky-guinea"]
+  A -- "sửa: env=dev → staging" --> P2["plan<br/>1 to add, 1 to destroy"]
+  P2 --> A2["apply<br/>file được viết lại"]
+  A2 --> D["destroy<br/>2 destroyed"]
+```
 
-## 2. Terraform tư duy thế nào: declare, đừng script
+## 1. Viết một file và tải provider về
 
-Có hai cách tự động hoá hạ tầng. Hiểu khác biệt này là ý tưởng quan trọng nhất của cả khoá.
-
-**Imperative** (một script): "tạo server, rồi tạo bucket, rồi gắn policy." Bạn liệt kê *các bước*. Script chết giữa chừng → bạn ở trạng thái không xác định. Chạy hai lần → bạn có hai server.
-
-**Declarative** (Terraform): "một server tên `web` *tồn tại*, một bucket tên `reports` *tồn tại*." Bạn mô tả *đích đến*, công cụ tự tính các bước.
+**Input.** Tạo thư mục rỗng `tf-hello`, lưu đoạn sau thành `main.tf`. File khai báo hai resource: một tên shop ngẫu nhiên gồm hai từ, và một file chứa tên đó.
 
 ```hcl
-resource "aws_s3_bucket" "reports" {
-  bucket = "myco-reports-dev"
-  tags = {
-    team = "data"
-    env  = "dev"
+terraform {
+  required_providers {
+    local  = { source = "hashicorp/local" }
+    random = { source = "hashicorp/random" }
   }
 }
+
+resource "random_pet" "name" {
+  length = 2
+}
+
+resource "local_file" "config" {
+  filename = "${path.module}/shop.txt"
+  content  = "shop=${random_pet.name.id}\nenv=dev\n"
+}
+
+output "shop_name" {
+  value = random_pet.name.id
+}
 ```
 
-Đoạn này không nói "hãy tạo". Nó nói "bucket này tồn tại với các thuộc tính này". Hai hành vi hữu ích tự động theo sau:
-
-- Chạy khi bucket chưa có → Terraform tạo nó.
-- Chạy lại lần nữa → Terraform thấy bucket đã khớp và **không làm gì cả**.
-
-Hành vi thứ hai gọi là **idempotent** (chạy nhiều lần cho cùng kết quả như chạy một lần). Idempotency là lý do IaC an toàn để chạy lại, an toàn để tự động hoá, an toàn để đưa vào pipeline.
-
-![Imperative liệt kê bước và gãy giữa chừng; declarative nêu đích đến và công cụ tự lái](images/s12-p01-concept1.png)
-
-## 3. Vòng lặp lõi: write → plan → apply
-
-Mọi thứ bạn làm với Terraform đều là vòng lặp 3 bước này:
-
-```mermaid
-flowchart LR
-  W["1. WRITE<br/>sửa file .tf<br/>(trạng thái mong muốn)"] --> P["2. PLAN<br/>terraform plan<br/>(xem trước diff)"]
-  P --> A["3. APPLY<br/>terraform apply<br/>(khiến thực tế khớp)"]
-  A -.->|"thực tế đổi?<br/>yêu cầu mới?"| W
-```
-
-- **Write.** Bạn sửa các file `.tf` mô tả thứ nên tồn tại.
-- **Plan.** `terraform plan` so sánh ba thứ: file của bạn (mong muốn), trí nhớ của Terraform về thứ nó đã dựng (**state** — khái niệm quan trọng tới mức chiếm trọn bài 3), và cloud thật. Nó in ra một bản diff: `+` tạo, `~` sửa, `-` xoá.
-- **Apply.** `terraform apply` thực thi đúng bản plan đó.
-
-Bước plan là siêu năng lực. Nó nghĩa là **bạn luôn thấy điều sắp xảy ra trước khi nó xảy ra** — như review một pull request, nhưng cho thay đổi hạ tầng. Team chuyên nghiệp không bao giờ apply mà chưa đọc plan (bài 8 biến điều này thành workflow đầy đủ cho team).
-
-Một cảnh báo thật thà khi đang học: dòng `-` và `-/+` trong plan nghĩa là **xoá**. Trên một database, nghĩa là mất dữ liệu. Bài 4 dạy bạn đọc plan như dân chuyên; trước lúc đó, cứ thấy dấu trừ là chậm lại.
-
-## 4. Lộ trình phía trước: 12 bài, 3 chặng
-
-```mermaid
-flowchart LR
-  A["Chặng A — Nền tảng<br/>P1–P4<br/><i>Terraform tư duy ra sao?</i>"] --> B["Chặng B — Teamwork<br/>P5–P8<br/><i>Team chia sẻ nó thế nào?</i>"]
-  B --> C["Chặng C — Production<br/>P9–P12<br/><i>Dân chuyên chạy nó thế nào?</i>"]
-```
-
-- **Chặng A (P1–P4):** mental model (bài này), resource đầu tiên từng dòng, đào sâu state, đọc plan và vòng đời resource.
-- **Chặng B (P5–P8):** remote state và lock, variables và đa môi trường, module đúng cách, workflow PR.
-- **Chặng C (P9–P12):** CI/CD cho hạ tầng, import đồ cũ và chống drift, testing và policy guardrails, rồi các pattern và so sánh thật thà với CDK/Pulumi.
-
-Nếu bạn đã dùng Terraform hằng ngày, bắt đầu từ bài 5 — chặng B và C là nơi đa số người tự học có lỗ hổng.
-
-## Thực hành (10 phút — không cần tài khoản cloud)
-
-Cài Terraform, rồi chứng minh vòng lặp hoạt động với một file local (không AWS, không tốn tiền):
+**Code.**
 
 ```bash
-# 1. Tạo thư mục và file config
-mkdir tf-hello && cd tf-hello
-cat > main.tf <<'EOF'
-resource "local_file" "hello" {
-  filename = "hello.txt"
-  content  = "managed by terraform"
-}
-EOF
-
-# 2. Vòng lặp
-terraform init      # tải provider "local"
-terraform plan      # hiện: 1 to add
-terraform apply     # gõ yes -> tạo hello.txt
-
-# 3. Test idempotency
-terraform plan      # hiện: no changes  <-- phép màu ở đây
-
-# 4. Test drift: phá thực tế, xem Terraform phát hiện
-echo "sua tay" > hello.txt
-terraform plan      # hiện: 1 to change (nó bắt được drift!)
-
-# 5. Dọn dẹp
-terraform destroy   # gõ yes
+terraform init
 ```
 
-Kết quả mong đợi: bước 3 hiện "No changes". Bước 4 hiện Terraform phát hiện thực tế không còn khớp khai báo. Bạn vừa trải nghiệm desired state, idempotency, và drift detection — ba ý tưởng mà cả khoá này xây trên đó.
+**Output:**
+
+```text
+Initializing the backend...
+Initializing provider plugins...
+- Finding latest version of hashicorp/local...
+- Finding latest version of hashicorp/random...
+- Installing hashicorp/local v2.9.1...
+- Installed hashicorp/local v2.9.1 (signed by HashiCorp)
+- Installing hashicorp/random v3.9.1...
+- Installed hashicorp/random v3.9.1 (signed by HashiCorp)
+Terraform has created a lock file .terraform.lock.hcl to record the provider
+selections it made above. …
+
+Terraform has been successfully initialized!
+```
+
+**Để ý:** file chỉ nói *cái gì cần tồn tại*, không nói *tạo bằng cách nào*. Terraform tự tính thứ tự: tạo tên trước, vì file có tham chiếu tới `random_pet.name.id`.
+
+## 2. Plan rồi apply: file xuất hiện
+
+**Code.**
+
+```bash
+terraform plan
+terraform apply      # type yes at the prompt
+cat shop.txt
+terraform plan       # run it again with no edits
+```
+
+**Output** (đã cắt bớt các dòng hash trong plan):
+
+```text
+  # local_file.config will be created
+  + resource "local_file" "config" {
+      + content              = (known after apply)
+      + filename             = "./shop.txt"
+…
+  # random_pet.name will be created
+  + resource "random_pet" "name" {
+      + length    = 2
+…
+Plan: 2 to add, 0 to change, 0 to destroy.
+
+random_pet.name: Creating...
+random_pet.name: Creation complete after 0s [id=funky-guinea]
+local_file.config: Creating...
+local_file.config: Creation complete after 0s [id=24ed388ca2ecb2ba8d16d5f420c98fe415cf246e]
+
+Apply complete! Resources: 2 added, 0 changed, 0 destroyed.
+
+Outputs:
+
+shop_name = "funky-guinea"
+
+shop=funky-guinea
+env=dev
+
+No changes. Your infrastructure matches the configuration.
+```
+
+**Để ý:** lần `plan` thứ hai báo `No changes`. Không sửa gì mà chạy lại thì Terraform không làm gì cả. Tính chất này gọi là **idempotent**. Nhờ nó, pipeline chạy lại Terraform nhiều lần vẫn an toàn. Tên shop trên máy khác sẽ khác, vì là tên ngẫu nhiên.
+
+## 3. Đổi một giá trị: plan cho thấy diff
+
+**Input.** Lúc này có ba nguồn sự thật đang lệch nhau:
+
+```mermaid
+flowchart LR
+  C["main.tf (mong muốn)<br/>env=staging"] --> P{"terraform plan"}
+  S["terraform.tfstate (bộ nhớ)<br/>env=dev"] --> P
+  R["shop.txt (thực tế)<br/>env=dev"] --> P
+  P -- "-/+ thay local_file.config<br/>random_pet giữ nguyên" --> O["Plan: 1 to add,<br/>1 to destroy"]
+```
+
+**Code.** Sửa `main.tf` để dòng content kết thúc bằng `env=staging\n`, rồi chạy:
+
+```bash
+terraform plan
+terraform apply      # type yes
+cat shop.txt
+```
+
+**Output** (đã cắt hash):
+
+```text
+random_pet.name: Refreshing state... [id=funky-guinea]
+local_file.config: Refreshing state... [id=24ed388ca2ecb2ba8d16d5f420c98fe415cf246e]
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+-/+ destroy and then create replacement
+
+Terraform will perform the following actions:
+
+  # local_file.config must be replaced
+-/+ resource "local_file" "config" {
+      ~ content              = <<-EOT # forces replacement
+            shop=funky-guinea
+          - env=dev
+          + env=staging
+        EOT
+…
+        # (3 unchanged attributes hidden)
+    }
+
+Plan: 1 to add, 0 to change, 1 to destroy.
+
+local_file.config: Destroying... [id=24ed388ca2ecb2ba8d16d5f420c98fe415cf246e]
+local_file.config: Destruction complete after 0s
+local_file.config: Creating...
+local_file.config: Creation complete after 0s [id=610d0172df0da6df1727208c2f860475c196f9af]
+
+Apply complete! Resources: 1 added, 0 changed, 1 destroyed.
+
+shop=funky-guinea
+env=staging
+```
+
+**Để ý:** `-/+` nghĩa là xoá cái cũ rồi tạo cái mới. Với một file text thì vô hại. Với database thì đó là mất dữ liệu, nên gặp dòng nào bắt đầu bằng dấu trừ thì dừng lại đọc kỹ.
+
+## 4. Destroy: dọn sạch
+
+**Code.**
+
+```bash
+terraform destroy    # type yes
+ls
+```
+
+**Output** (đã cắt bớt):
+
+```text
+Plan: 0 to add, 0 to change, 2 to destroy.
+…
+local_file.config: Destroying... [id=610d0172df0da6df1727208c2f860475c196f9af]
+local_file.config: Destruction complete after 0s
+random_pet.name: Destroying... [id=funky-guinea]
+random_pet.name: Destruction complete after 0s
+
+Destroy complete! Resources: 2 destroyed.
+main.tf
+terraform.tfstate
+terraform.tfstate.backup
+```
+
+**Để ý:** `shop.txt` đã bị xoá, còn `main.tf` vẫn nằm đó. Chạy lại `terraform apply` là có lại y như cũ, chỉ khác tên ngẫu nhiên.
+
+## Lỗi hay gặp: tự tay sửa file mà Terraform đang quản lý
+
+Giả sử sau bước 3, ai đó tự thêm dòng `env=prod` vào `shop.txt`, rồi chạy `terraform destroy`.
+
+```text
+random_pet.name: Refreshing state... [id=positive-magpie]
+local_file.config: Refreshing state... [id=a9a7b01ef0f740263501ca2d91e5bf1916f69eb3]
+…
+Plan: 0 to add, 0 to change, 1 to destroy.
+…
+Destroy complete! Resources: 1 destroyed.
+
+$ cat shop.txt
+shop=positive-magpie
+env=staging
+env=prod
+```
+
+Provider `local` thấy nội dung file không còn khớp nên bỏ file ra khỏi state. Destroy vì thế bỏ qua nó, và file vẫn nằm trên đĩa. **Cách sửa:** mọi thay đổi đều đi qua `main.tf`. Sửa tay như vậy gọi là *drift*, cách phát hiện drift nằm ở Phần 10.
+
+## Tóm tắt
+
+- File Terraform khai báo cái gì cần tồn tại. `plan` cho xem trước, `apply` làm cho đúng như vậy, `destroy` xoá đi.
+- Không sửa gì mà chạy lại thì nhận `No changes`: Terraform có tính idempotent.
+- Nhớ các ký hiệu: `+` tạo, `~` sửa tại chỗ, `-/+` thay mới, `-` xoá.
+
+**Thử ngay:** đổi `length = 2` thành `length = 3` trong `random_pet`. Trước khi chạy `plan`, đoán xem có bao nhiêu resource bị thay mới. Sau đó chạy để kiểm tra.
 
 ## Tự kiểm tra
 
-1. Đồng nghiệp viết một bash script gọi AWS CLI để tạo server. Đó là declarative hay imperative, và điều gì hỏng nếu script chạy hai lần?
-2. `terraform plan` so sánh ba thứ gì?
-3. Vì sao phải có idempotency thì mới tự động hoá thay đổi hạ tầng trong pipeline một cách an toàn được?
+1. Bạn chạy `terraform apply` hai lần liên tiếp, không sửa gì. Lần thứ hai làm gì?
+2. Ở bước 3, bạn đã thay đổi nguồn nào trong ba nguồn mà `plan` so sánh?
 
 <details><summary>Xem đáp án</summary>
 
-1. Imperative — nó liệt kê các bước. Chạy hai lần sẽ tạo server trùng (hoặc lỗi), vì script không hề biết thứ gì đã tồn tại.
-2. File `.tf` của bạn (trạng thái mong muốn), state file của Terraform (trí nhớ về thứ nó quản), và hạ tầng thật trên cloud.
-3. Pipeline hay chạy lại: khi retry, khi merge mới. Nếu chạy lại có thể nhân đôi hay làm hỏng hạ tầng thì tự động hoá thành nguy hiểm. Idempotency khiến chạy lại thành không-làm-gì khi không có thay đổi.
+1. Không làm gì. Plan báo `No changes`, vì file trên đĩa đã khớp với `main.tf`.
+2. Chỉ `main.tf`, tức trạng thái mong muốn. State và file trên đĩa vẫn ghi `env=dev`, và khoảng lệch đó chính là diff mà plan in ra.
 
 </details>
 
-## Điều cần nhớ
+## Lộ trình phía trước
 
-- Click-ops là hệ thống production không có source code: không lịch sử, không review, không dựng lại được. IaC trao cho hạ tầng kỷ luật của code.
-- Terraform là declarative: bạn mô tả đích đến, nó tính các bước — và chạy lại an toàn vì idempotent.
-- Tất cả là vòng lặp: viết `.tf` → `plan` (đọc diff, tôn trọng dấu trừ) → `apply`.
-- Khoá học: chặng A mental model, chặng B teamwork, chặng C production. Người có kinh nghiệm bắt đầu từ bài 5.
+| Phần | Tiêu đề | Học xong bạn làm được |
+|---|---|---|
+| 1 | Tạo, sửa và xoá resource đầu tiên | chạy trọn vòng lặp trên máy mình (bài này) |
+| 2 | Những resource đầu tiên, từng dòng | đọc các block HCL và tham chiếu giữa chúng |
+| 3 | State: bộ nhớ của Terraform | xem và sửa state bằng các lệnh state |
+| 4 | Đọc plan & vòng đời resource | nhận ra dòng plan làm mất dữ liệu và chặn nó |
+| 5 | Remote state & làm việc theo team | đưa state ra khỏi laptop, có khoá |
+| 6 | Variables, Outputs & Multi-Environment | chạy dev và prod từ cùng một bộ code |
+| 7 | Module: abstraction đúng cách | biết lúc nào nên tách module và ghim version |
+| 8 | Workflow PR: plan là artifact review | review plan ngay trong pull request |
+| 9 | CI/CD cho hạ tầng | apply từ pipeline mà không lưu key cloud |
+| 10 | Import đồ cũ & chống drift | đưa resource tạo tay vào quản lý, bắt drift theo lịch |
+| 11 | Testing, policy & guardrails cho IaC | chặn thay đổi sai trước khi nó được tạo ra |
+| 12 | Pattern IaC, CDK/Pulumi & hồi kết | tổ chức repo và so Terraform với CDK, Pulumi |
 
-**Đọc thêm:** bản tóm tắt IaC một-bài nằm trong series AWS Phần 11; container (bạn đồng hành tự nhiên của IaC) bắt đầu ở Docker & Kubernetes Phần 1.
+Ai đã dùng Terraform hằng ngày có thể bắt đầu từ Phần 5.
+
+**Đọc thêm:** vì sao dựng cloud bằng click chuột thành nợ kỹ thuật, và khác biệt giữa declarative với script imperative, được tóm tắt ở series AWS Phần 11. Container bắt đầu ở Docker & Kubernetes Phần 1.
 
 *Bài tiếp theo — Phần 2: Những resource đầu tiên, từng dòng.*

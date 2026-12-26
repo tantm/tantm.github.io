@@ -9,6 +9,7 @@ translationKey: graphrag-01-vector-rag-misses
 series: graphrag
 part: 1
 draft: true
+runnable: true
 ---
 
 This series builds a RAG pipeline on a knowledge graph, one piece at a time, ending with an eval. Part 1 shows why you need it: a keyword retriever fails a question that needs two facts from two documents. You need basic Python.

@@ -149,4 +149,4 @@ Expected results: the keyword retriever misses "how do I change my password" bec
 - Go hybrid: vectors for meaning, keywords for exact terms, a reranker to spend your small top-k wisely; index in boring infrastructure until scale says otherwise.
 - Golden question set + recall@k before prompt tuning; require citations and a grounded "I don't know" — and re-run the eval on every pipeline change.
 
-*Next up — Part 10: Agents: LLMs That Use Tools.*
+*Next up — Part 10: AI Agents: Tool Use, Planning, Orchestration.*

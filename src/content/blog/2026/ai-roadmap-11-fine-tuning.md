@@ -103,4 +103,4 @@ Expected results: few-shot prompting usually closes most of the gap on its own, 
 - LoRA freezes the base and trains tiny adapters: cheap experiments, megabyte artifacts you version like code, the same model whether self-hosted or rented.
 - The dataset is the product: hundreds of curated examples, a wallet-guarded test set, log-mined distillation — and a tuned model is a deployment with re-tuning in its future, not a graduation.
 
-*Next up — Part 12: Evals: Testing AI Systems Like an Engineer.*
+*Next up — Part 12: Evals & Observability for LLM Apps.*

@@ -99,4 +99,4 @@ Kết quả mong đợi: câu query catalog cho ra đúng cái bảng mà một 
 - PII tại biên giới: phân loại lúc vào, tối thiểu hoá ở bronze, mask theo role bằng engine, và thiết kế việc xoá như một feature — phần ruột giữ nhàm chán.
 - Lát DevOps của DE: pipeline container hoá, CI với data test blocking, IaC cho lớp nền, và môi trường dữ liệu dev/prod trung thực — leo thang governance khi câu hỏi đau, đừng sớm hơn.
 
-*Tiếp theo — Phần 14: Tư duy như một Senior Data Engineer — hồi kết của series.*
+*Tiếp theo — Phần 14: Tư duy như một Senior Data Engineer.*

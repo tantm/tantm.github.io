@@ -8,6 +8,7 @@ lang: en
 translationKey: cs-foundations-03
 series: cs-foundations
 part: 3
+runnable: true
 ---
 
 ![Five data structures on a whiteboard, with the hash map circled in red](images/s01-p03-concept1.png)
@@ -217,4 +218,4 @@ join_hash        work=     16,000       2 ms
 
 **Read more:** three ideas from the old version of this post get their own lessons later. Database indexes (B-trees) and range queries. Dependency cycles and topological sort. Queues that decouple producers from consumers.
 
-*Next up — Part 4: Big-O Is a Way of Thinking, Not an Interview Trick.*
+*Next up — Part 4: Big-O by Counting: Double the Input, Read the Ratio.*

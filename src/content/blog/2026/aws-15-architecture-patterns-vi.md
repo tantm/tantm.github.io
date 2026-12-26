@@ -89,4 +89,4 @@ Kết quả mong đợi: bước 4 thường cho ra phát hiện bất ngờ nh�
 - DR là RPO/RTO do business chọn theo bảng giá kỹ thuật trình: backup→pilot light→warm→active-active, và backup chưa restore là một niềm hy vọng.
 - Đọc sơ đồ bằng bài tra khảo cố định: lần theo request, tìm state, tìm SPOF, khai tử các hộp đáng sợ trên giấy, và hỏi cái gì đang thiếu.
 
-*Tiếp theo — Phần 16: Tối ưu chi phí AWS & lộ trình cert — hồi kết của series.*
+*Tiếp theo — Phần 16: Tối ưu chi phí AWS & lộ trình cert.*

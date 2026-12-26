@@ -8,6 +8,7 @@ lang: vi
 translationKey: cs-foundations-03
 series: cs-foundations
 part: 3
+runnable: true
 ---
 
 ![Năm cấu trúc dữ liệu trên bảng trắng, hash map được khoanh đỏ](images/s01-p03-concept1.png)
@@ -217,4 +218,4 @@ join_hash        work=     16,000       2 ms
 
 **Đọc thêm:** ba ý trong bản cũ của bài này sẽ có bài riêng ở phần sau. Database index (B-tree) và truy vấn theo khoảng. Vòng phụ thuộc và topological sort. Queue để tách bên sinh dữ liệu khỏi bên xử lý.
 
-*Tiếp theo — Phần 4: Big-O là tư duy, không phải mẹo phỏng vấn.*
+*Tiếp theo — Phần 4: Big-O bằng cách đếm: nhân đôi input, đọc tỷ lệ.*

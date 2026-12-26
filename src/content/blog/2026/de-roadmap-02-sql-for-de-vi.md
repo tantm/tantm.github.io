@@ -232,4 +232,4 @@ sqlite3.OperationalError: misuse of aliased window function rnk
 
 **Đọc thêm:** các chủ đề sau sẽ có bài riêng ở phần sau. JOIN bị fan-out làm tổng tiền tự nhân đôi. `NOT IN` gặp NULL. Running total và `LAG`. Aggregation có điều kiện bằng `FILTER`.
 
-*Tiếp theo — Phần 3: Python cho Data Engineer: bộ đồ nghề thực chiến.*
+*Tiếp theo — Phần 3: Python cho Data Engineer: job hằng ngày chạy lại bao nhiêu lần cũng được.*

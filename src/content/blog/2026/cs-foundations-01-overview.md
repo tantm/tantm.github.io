@@ -1,6 +1,6 @@
 ---
-title: 'The 4-Year IT Degree, Distilled into One Map'
-description: 'Six pillars of computer science knowledge that outlive every framework — and a reading path to master them, one part at a time.'
+title: 'CS Foundations in 10 Minutes: Follow One Order Through Every Layer'
+description: 'One 40-line Python script takes a coffee order from source code to bytecode, into a process, across an HTTP socket and into a database, printing real output at each layer. Then a map of which later part goes deeper on each one.'
 date: 2026-07-27
 category: Developer
 tags: [cs-foundations, career, learning]
@@ -11,134 +11,236 @@ part: 1
 cover: images/cs-foundations-map.png
 ---
 
-Four years of a computer science degree produce hundreds of lecture slides, dozens of assignments, and — if we are honest — a lot of material you will never touch again. But buried in there is a small core that you will use **every single working day** for the rest of your career.
+Every bug you will debug lives in one of a few layers under your framework. In this first lesson you follow one coffee order through four of them with a single script: code, process, network, database. You need basic Python on Linux (step 2 reads `/proc`).
 
-This series is that core. Not a summary of a curriculum — a distillation of what still matters after the exams are long forgotten, connected to the situations where you will actually need it: debugging a slow endpoint, reading a production incident, designing a schema, reviewing a colleague's code.
+## What you will build
 
-![The 4-Year IT Degree, Distilled into One Map](images/cs-foundations-map.png)
+One script, `trace_order.py`, built in four steps. These lines from its output show the same order at every layer:
 
-## What you'll learn
-
-- Name the six pillars of CS knowledge that outlive every framework.
-- Explain why fundamentals still pay off in the age of AI assistants.
-- Map your own strengths and gaps onto the six pillars.
-- Know the reading order of this series and where each pillar is covered.
-
-**Prerequisites:** none — this is the starting point of the whole curriculum.
-
-## 1. Why fundamentals, in the age of AI?
-
-It is a fair question. AI assistants can write the code. Frameworks change every two years. Why invest in 12 posts of fundamentals?
-
-Because fundamentals are exactly the part that **doesn't** change:
-
-- The framework you learn this year will be legacy in five. TCP, B-trees, and Big-O will not.
-- AI writes code fast — but *judging* that code (is it correct? safe? efficient?) requires the mental models this series builds.
-- Every hard bug you will ever face lives **below** the framework: memory, concurrency, the network, the database. Engineers who understand the layer below get unstuck; engineers who don't stay stuck.
-
-Fundamentals compound. Frameworks depreciate.
-
-## 2. The map: six pillars
-
-Everything worth keeping from a CS degree fits into six pillars:
-
-```mermaid
-mindmap
-  root((CS Foundations))
-    How Computers Work
-      CPU & memory
-      Process vs thread
-      Compile vs interpret
-    Data Structures & Algorithms
-      Hash map
-      Tree & graph
-      Big-O thinking
-    Operating Systems
-      Scheduling
-      Virtual memory
-      File system
-    Networking
-      TCP/IP
-      HTTP & DNS
-      TLS
-    Databases
-      SQL & joins
-      Indexes
-      Transactions
-    Engineering Practices
-      Git
-      Testing
-      Code review
+```text
+9 bytecode instructions: RESUME LOAD_FAST LOAD_CONST BINARY_SUBSCR LOAD_FAST LOAD_CONST BINARY_SUBSCR BINARY_OP RETURN_VALUE
+server listening on fd 3 -> socket:
+reply: b'HTTP/1.0 201 Created'
+stored row: (1, 'coffee', 2, 3.5)
+by id   -> SEARCH orders USING INTEGER PRIMARY KEY (rowid=?)
+by item -> SCAN orders
 ```
 
-Here is what each pillar gives you, and where the series covers it.
+```mermaid
+flowchart LR
+  A["Source<br/>qty * price"] -- "9 bytecode instructions" --> B["Process<br/>pid, fd 0-2 terminal"]
+  B -- "fd 3 socket<br/>128 bytes POST /orders" --> C["HTTP server<br/>201 Created"]
+  C -- "INSERT (1, 'coffee', 2, 3.5)" --> D[("SQLite<br/>orders")]
+```
 
-### Pillar 1 — How computers work — *Part 2*
+## Four words you need
 
-CPU, memory, and what actually happens between `python app.py` and pixels on a screen. This pillar explains every performance mystery you will ever debug: why the loop is slow, why the process was killed, why "it works on my machine".
+| Term | Meaning in one line |
+|---|---|
+| **Bytecode** | The small instructions Python compiles your source into before running it. |
+| **Process** | A running program: its own memory, an ID (pid) and a table of open files. |
+| **File descriptor (fd)** | A small integer the OS hands you for each open file, terminal or socket. |
+| **Query plan** | The database's chosen route to the rows: `SEARCH` with an index, `SCAN` without. |
 
-### Pillar 2 — Data structures & algorithms — *Parts 3–4*
+## 1. Code: see the instructions Python runs
 
-Not competitive programming — the five structures you will use for the rest of your career (array, hash map, tree, graph, queue) and **Big-O as a way of thinking**. You will learn to spot the accidental O(n²) hiding in everyday code, like a loop that calls a query on every iteration.
+**Input.** One order: `{"id": 1, "item": "coffee", "qty": 2, "price": 3.5}`.
 
-### Pillar 3 — Operating systems — *Part 5*
+**Code.** Save this as `trace_order.py`:
 
-Processes, scheduling, virtual memory, file descriptors. Sounds academic until the first time production throws `OOMKilled` or `too many open files` at you. Containers did not make the OS go away — a container **is** an OS concept.
+```python
+import dis
 
-### Pillar 4 — Networking — *Part 6*
+order = {"id": 1, "item": "coffee", "qty": 2, "price": 3.5}
 
-What really happens when you hit Enter on a URL: DNS, TCP, TLS, HTTP. Every system you will ever build is distributed now; the network is the part that fails creatively. Being able to reason about it — and debug it with `curl` — is a superpower.
+def order_total(o):
+    return o["qty"] * o["price"]
 
-### Pillar 5 — Databases — *Part 7*
+print("total:", order_total(order))
+ops = list(dis.get_instructions(order_total))
+print(len(ops), "bytecode instructions:", " ".join(i.opname for i in ops))
+```
 
-The relational model, how indexes actually work, what a transaction guarantees. Databases carry the state of the business; this is the 20% of database knowledge that powers 80% of your daily work.
+**Output** (Python 3.13):
 
-### Pillar 6 — Engineering practices — *Parts 8–12*
+```text
+total: 7.0
+9 bytecode instructions: RESUME LOAD_FAST LOAD_CONST BINARY_SUBSCR LOAD_FAST LOAD_CONST BINARY_SUBSCR BINARY_OP RETURN_VALUE
+```
 
-Concurrency without tears, Git and code review as professional skills, design patterns used with judgment, security basics, and finally the bridge from school project to production system. This pillar is what separates "can code" from "can be trusted with production".
+**Notice:** one line of source became 9 instructions. Each `o["..."]` lookup costs three of them (`LOAD_FAST LOAD_CONST BINARY_SUBSCR`).
 
-![Six pillars of CS holding up your career — bugs and incidents bounce off them](images/s01-p01-concept1.png)
+## 2. Process: ask the OS what you hold
 
-## 3. How to use this series
+**Code.** Add to `trace_order.py`. On Linux, `/proc/self/fd` lists this process's open file descriptors.
 
-- **Read in order.** The parts build on each other — the map above is also a dependency graph.
-- **One part, one sitting.** Each post is designed to be read in 10–15 minutes, then applied.
-- **Apply within a week.** After each part, find one place in your current work where the concept shows up. Knowledge you don't attach to experience evaporates.
-- **Don't memorize — connect.** The goal is a mental model that tells you *where to look* when something breaks.
+```python
+import os
 
-## Practice (10 minutes)
+def open_fds():
+    out = {}
+    for fd in sorted(os.listdir("/proc/self/fd"), key=int):
+        try:
+            out[int(fd)] = os.readlink(f"/proc/self/fd/{fd}")
+        except FileNotFoundError:
+            pass   # the fd listdir itself used, already closed
+    return out
 
-Grade yourself before you start. For each pillar, give yourself a score:
+print("pid:", os.getpid())
+for fd, target in open_fds().items():
+    print(f"  fd {fd} -> {target}")
+```
 
-- **0** — I couldn't explain this to a junior.
-- **1** — I get the idea but couldn't debug with it.
-- **2** — I have used this to fix a real problem.
+**Output:**
 
-Then do two things:
+```text
+pid: 2163040
+  fd 0 -> /dev/pts/19
+  fd 1 -> /dev/pts/19
+  fd 2 -> /dev/pts/19
+```
 
-1. Write down your two lowest-scoring pillars. Read those parts of the series most carefully.
-2. Recall your last three difficult bugs or incidents. Which pillar did each one live in? (Most people discover their bugs cluster in exactly their lowest-scored pillars.)
+**Notice:** before you open anything, the process already holds 3 fds: stdin, stdout and stderr, all pointing at your terminal. Your pid and pts number will differ.
+
+## 3. Network: send the order as raw bytes
+
+**Input.** The same order, serialized to JSON and sent over a socket to a tiny shop server running on `127.0.0.1`.
+
+```mermaid
+sequenceDiagram
+  participant C as Client socket
+  participant S as Shop server (fd 3)
+  participant D as SQLite
+  C->>S: POST /orders, Content-Length 51, body {"id": 1, ...}
+  S->>D: INSERT (1, 'coffee', 2, 3.5)
+  S-->>C: HTTP/1.0 201 Created
+```
+
+**Code.** Add:
+
+```python
+import json, socket, sqlite3, threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
+
+db = sqlite3.connect(":memory:", check_same_thread=False)
+db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT, qty INT, price REAL)")
+
+class Shop(BaseHTTPRequestHandler):
+    def do_POST(self):
+        o = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        db.execute("INSERT INTO orders VALUES (:id, :item, :qty, :price)", o)
+        self.send_response(201)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def log_message(self, *args):
+        pass   # keep the terminal quiet
+
+server = HTTPServer(("127.0.0.1", 0), Shop)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print("server listening on fd 3 ->", open_fds()[3][:7])
+
+body = json.dumps(order).encode()
+request = (b"POST /orders HTTP/1.0\r\nContent-Type: application/json\r\n"
+           b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+with socket.create_connection(server.server_address) as s:
+    s.sendall(request)
+    print(f"sent {len(request)} bytes:")
+    print(request)
+    print("reply:", s.recv(1024).split(b"\r\n")[0])
+```
+
+**Output:**
+
+```text
+server listening on fd 3 -> socket:
+sent 128 bytes:
+b'POST /orders HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: 51\r\n\r\n{"id": 1, "item": "coffee", "qty": 2, "price": 3.5}'
+reply: b'HTTP/1.0 201 Created'
+```
+
+**Notice:** the listening socket took fd 3, the next free number after the terminal. To the OS, a network connection is one more open file. HTTP is just text: headers, a blank line (`\r\n\r\n`), then exactly 51 bytes of body.
+
+## 4. Database: ask how the row will be found
+
+**Code.** Add:
+
+```python
+print("stored row:", db.execute("SELECT * FROM orders WHERE id = 1").fetchone())
+for label, where in (("by id  ", "id = 1"), ("by item", "item = 'coffee'")):
+    plan = db.execute(f"EXPLAIN QUERY PLAN SELECT * FROM orders WHERE {where}").fetchone()
+    print(label, "->", plan[3])
+```
+
+**Output:**
+
+```text
+stored row: (1, 'coffee', 2, 3.5)
+by id   -> SEARCH orders USING INTEGER PRIMARY KEY (rowid=?)
+by item -> SCAN orders
+```
+
+**Notice:** both queries return the same row, but by different routes. Lookup by `id` uses the key. Lookup by `item` reads every row, which is fine for 1 order and slow for a million.
+
+## Common mistake: a wrong Content-Length
+
+The layers trust each other. Change one header number and the failure shows up two layers away. Send the same request claiming 40 bytes instead of 51:
+
+```python
+bad = request.replace(b"Content-Length: 51", b"Content-Length: 40")
+with socket.create_connection(server.server_address) as s:
+    s.sendall(bad)
+    print("reply:", s.recv(1024))
+print("rows in orders:", db.execute("SELECT count(*) FROM orders").fetchone()[0])
+```
+
+**Output** (traceback trimmed):
+
+```text
+Exception occurred during processing of request from ('127.0.0.1', 44450)
+…
+json.decoder.JSONDecodeError: Unterminated string starting at: line 1 column 39 (char 38)
+reply: b''
+rows in orders: 1
+```
+
+**Fix:** never build the header by hand from a guess. Compute it from the bytes you send, as `len(body)` does in step 3. The client saw only an empty reply. The real cause sat in the server's log.
+
+## The map: where each layer goes deeper
+
+| Part | Lesson | What you will be able to do |
+|---|---|---|
+| 2 | [How Computers Run Your Code: Count the Instructions Python Executes](/blog/2026/cs-foundations-02-how-computers-run-code) | Count bytecode per item and see why `sum()` is 5x faster than your loop. |
+| 3 | [Hash Index: Turn a One-Second Join into Two Milliseconds](/blog/2026/cs-foundations-03-data-structures) | Replace a loop inside a loop with a dict lookup. |
+| 4 | [Big-O by Counting: Double the Input, Read the Ratio](/blog/2026/cs-foundations-04-big-o-thinking) | Read linear vs quadratic from how a step count grows. |
+| 5 | [Too Many Open Files: Cause a File-Descriptor Leak, Then Fix It](/blog/2026/cs-foundations-05-operating-systems) | Find leaked fds in `/proc` and fix them with `with`. |
+| 6 | [See an HTTP Request Byte by Byte](/blog/2026/cs-foundations-06-networking) | Read 404s and keep-alive straight off a raw socket. |
+| 7 | [Databases: Make a Slow Query Fast with One Index](/blog/2026/cs-foundations-07-databases) | Turn `SCAN` into `SEARCH` with one index. |
+| 8 | [Concurrency: Five Sales, Counter Says One](/blog/2026/cs-foundations-08-concurrency) | Reproduce a lost update and fix it with a lock. |
+| 9 | [Find the Commit That Broke It: a Test Plus git bisect run](/blog/2026/cs-foundations-09-engineering-practices) | Let Git find the bad commit from one test. |
+| 10 | [Design Patterns: Replace an if/elif Chain with a Strategy Dict](/blog/2026/cs-foundations-10-design-patterns) | Add a feature without editing existing functions. |
+
+Parts 11 and 12 cover security basics and the path from school project to production.
+
+## Recap
+
+- One line of Python becomes bytecode, runs inside a process, travels as bytes and lands as a row.
+- Sockets, terminals and files are all file descriptors to the OS.
+- When something breaks, ask which layer it broke in, then read that layer's output.
+
+**Try it:** add `CREATE INDEX idx_item ON orders(item)` before step 4. Predict the `by item` line, then run it.
 
 ## Check yourself
 
-1. Which of the six pillars does a `too many open files` production error belong to?
-2. Why do fundamentals "compound" while frameworks "depreciate"?
-3. An AI assistant wrote a function for you. Which pillars do you draw on to judge whether it is safe to merge?
+1. Your service fails with `Too many open files` but opens no files. What else uses fds?
+2. In step 3, why did the server get fd 3 and not fd 0?
 
 <details><summary>See answers</summary>
 
-1. Operating systems (Part 5) — file descriptors are an OS resource.
-2. Frameworks get replaced every few years, so their knowledge loses value; fundamentals (TCP, B-trees, Big-O) sit under every new framework, so every year of experience keeps building on them.
-3. At minimum: data structures & algorithms (is it efficient?), databases (does it query sanely?), security from engineering practices (is input handled safely?) — judging code is exactly where fundamentals earn their keep.
+1. Sockets. Every network connection, including ones to a database, holds an fd until it is closed. Part 5 shows how to find them.
+2. The OS gives the lowest free number. Fds 0, 1 and 2 were already taken by stdin, stdout and stderr.
 
 </details>
 
-## Key takeaways
+**Read more:** the old version of this post argued why fundamentals still matter next to AI assistants and offered a six-pillar self-assessment. Both may return as a short standalone note.
 
-- A CS degree's lasting value fits into six pillars: machine, data structures, OS, network, database, and engineering practices.
-- Fundamentals compound while frameworks depreciate — they are the best career investment you can make, especially in the AI era.
-- This series walks the six pillars in dependency order, one focused part at a time.
-
-**Where to next after this series:** the [Data Engineer Roadmap](/series/de-roadmap), the [AI Engineer Roadmap](/series/ai-roadmap), or [AWS from Zero to Advanced](/series/aws-zero-to-advanced) — all three assume the foundations built here.
-
-*Next up — Part 2: How Computers Actually Run Your Code.*
+*Next up — Part 2: How Computers Run Your Code: Count the Instructions Python Executes.*

@@ -1,6 +1,6 @@
 ---
-title: 'Concurrency Without Tears'
-description: 'The check-then-act race, four defenses in order of preference, deadlock as a dining problem, and async/await honestly explained — concurrency for people who ship.'
+title: 'Concurrency: Five Sales, Counter Says One'
+description: 'Five threads each record one sale and the shared counter ends at 1. Reproduce the lost update on demand, fix it with one Lock, then shrink the lock so the fix costs nothing. Real output at every step.'
 date: 2026-08-02
 category: Developer
 tags: [cs-foundations, concurrency, performance]
@@ -11,138 +11,192 @@ cover: images/s01-p08-hero.png
 part: 8
 ---
 
-Part 5 introduced threads as roommates sharing memory; Part 7 showed a race condition wearing a database costume. This part faces concurrency directly — not the academic zoo of primitives, but the **one bug shape that causes almost all the tears**, the four defenses against it in order of preference, and what async/await actually is under the syntax.
+Five checkouts each record one sale, and the shop's counter ends at 1. In this lesson you reproduce that lost update every time, fix it with one `Lock`, then make the fix cheap. You need basic Python and the idea of a thread from Part 5.
 
-## What you'll learn
+## What you will build
 
-- Recognize the single bug shape behind nearly every concurrency incident.
-- Apply the four defenses in order, so you reach for a lock last rather than first.
-- Explain deadlock and the two standard cures.
-- Say what async/await actually buys — and the case where it buys nothing.
+The last three lines of the script: the race, the slow fix, the fast fix.
 
-**Prerequisites:** Part 5 (processes and threads). Part 7 helps for the database-level defenses.
-
-## 1. The one bug shape: check-then-act
-
-Nearly every concurrency bug you will meet is this pattern:
-
-```python
-if counter < limit:      # CHECK — true for both threads
-    counter += 1         # ACT — both act; limit exceeded
+```text
+sold: 1 (expected 5), took 0.01s
+sold: 5 (expected 5), took 0.05s
+sold: 5 (expected 5), took 0.01s
 ```
 
-Between the check and the act, another thread changed the world. Sold the same seat twice, sent the email twice, exceeded the rate limit — all this one shape. Even `counter += 1` alone is secretly three steps (read, add, write — Part 2's machine showing through), and two threads can interleave them into a lost update.
+## Four words you need
 
-The cruelty is in the probabilities: the interleaving happens maybe once per million runs — invisible in tests, weekly in production (where Part 5's scheduler preempts at the worst moment, guaranteed by volume). **You cannot test concurrency bugs away; you design them away.**
+| Term | Meaning in one line |
+|---|---|
+| **Race condition** | The result depends on which thread happens to run first. |
+| **Lost update** | Two threads read the same old value, and one write erases the other. |
+| **Lock** | Only one thread at a time may run the code inside `with lock:`. |
+| **Critical section** | The lines that must run as one unit: here, read the counter and write it back. |
 
-## 2. The four defenses, in order of preference
+## 1. Reproduce the race: 5 sales, counter says 1
 
-**Defense 1 — Don't share (best).** No shared mutable state, no race. Each worker owns its data (S02-P03's runs owning partitions is exactly this at pipeline scale); workers communicate by **passing messages through queues** (Part 3's queue, now load-bearing) instead of touching common variables. This is why the "share nothing, pass messages" style dominates modern design — from Go's channels to microservices (S06 someday) to every worker-pool you'll write.
+**Input.** The counter `sold` starts at 0. Five threads, `t1` to `t5`, each record one sale.
 
-**Defense 2 — Make it immutable.** Data nobody can change is safe to share infinitely. Build a new list instead of mutating; snapshot config at startup; treat messages as frozen once sent. (Bronze's immutability, S02-P05, is this defense at warehouse scale.)
-
-**Defense 3 — Push it down to something that already solved it.** The database's atomic `UPDATE ... WHERE` (Part 7), Redis's atomic increment, the queue's exactly-once-ish delivery — infrastructure teams spent decades on their locks so you don't have to write yours. For cross-*process* coordination this is the only game anyway: your in-process mutex means nothing to the other twenty pods (S04-P03's cattle), which is why "distributed lock" almost always means "let the database/Redis arbitrate."
-
-**Defense 4 — Lock, narrowly (last resort).** When shared mutable state is unavoidable, a mutex makes check-then-act atomic:
+**Code.** Save this as `shop.py`. The `time.sleep(0.01)` between read and write forces a thread switch at the worst moment. In production a database call or a log write plays that role.
 
 ```python
-with lock:               # one thread at a time from here...
-    if counter < limit:
-        counter += 1     # ...to here. The check and act are now one unit.
+import threading, time
+
+sold = 0   # shared counter: items sold today
+
+def checkout(name):
+    global sold
+    seen = sold            # 1. read
+    time.sleep(0.01)       # 2. pause: printing a receipt, a DB call...
+    sold = seen + 1        # 3. write
+    print(f"{name}: read {seen}, wrote {seen + 1}")
+
+def run(target):
+    global sold
+    sold = 0
+    start = time.perf_counter()
+    threads = [threading.Thread(target=target, args=(f"t{i}",)) for i in range(1, 6)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    print(f"sold: {sold} (expected 5), took {time.perf_counter() - start:.2f}s")
+
+run(checkout)
 ```
 
-The craft is scope: hold the lock for the *shortest possible* critical section (never around I/O — a lock held across a network call turns one slow request into a company-wide traffic jam), and prefer one coarse lock that's obviously correct over five fine ones that are theoretically faster (measure first — Part 4's rule applies to lock tuning too).
+**Output:**
 
-## 3. Deadlock: the dining philosophers, at work
-
-Locks introduce their own classic failure: thread A holds lock 1 and wants lock 2; thread B holds 2 and wants 1. Both wait forever — no crash, no error, just a system that stops (Part 5's `D`-state processes piling up while CPU sits idle). The two working cures: **acquire locks in a fixed global order** (if everyone takes account-with-lower-id first, the cycle can't form — this shows up in real code as "always lock accounts in id order" in transfer logic), and **timeouts on acquisition** so a stuck worker fails loudly instead of silently forever (databases do this for you: lock timeouts and deadlock detection are why Part 7 said push it down).
-
-## 4. Async/await: concurrency without threads (for waiting only)
-
-The `async`/`await` you meet in Python, JS, and friends is *not* parallelism. It's Part 2's insight ("most server work is waiting") turned into syntax: **one thread, many paused tasks** — at each `await`, the task parks and the event loop runs someone else.
-
-```python
-results = await asyncio.gather(*[fetch(u) for u in urls])   # 100 requests "at once"
-# One thread. Concurrency = overlapping the WAITING, not the computing.
+```text
+t1: read 0, wrote 1
+t2: read 0, wrote 1
+t3: read 0, wrote 1
+t4: read 0, wrote 1
+t5: read 0, wrote 1
+sold: 1 (expected 5), took 0.01s
 ```
 
-Consequences that bite in practice: async shines for I/O-bound fan-out (100 API calls in the time of the slowest — the N+1 penalty of Part 4, partially forgiven) and does *nothing* for CPU-bound work — one heavy computation inside an async handler **blocks every task on the loop** (the classic "our async server froze" incident; the cure is handing CPU work to a process pool). And note the pleasant surprise: within a single-threaded event loop, check-then-act between `await`s is still a race (tasks interleave at awaits!), but plain sequential code between awaits is atomic — fewer locks needed, not zero thinking needed.
+**Notice:** every thread read `0`. Four sales vanished, and no error was raised. The order of the `t` lines can change between runs. The final `1` does not.
 
-The decision rule, extending Part 2's question: **I/O-bound → async (or threads); CPU-bound → processes (or push to the database/queue); unsure → measure.**
+Here is what happened between two of the threads:
 
-## Practice (20 minutes — lose money to a race, then make it impossible)
+```mermaid
+sequenceDiagram
+  participant T1 as t1
+  participant S as sold
+  participant T2 as t2
+  T1->>S: read, gets 0
+  T2->>S: read, gets 0
+  Note over T1,T2: both sleep 10 ms
+  T1->>S: write 0 + 1 = 1
+  T2->>S: write 0 + 1 = 1, t1's sale is lost
+```
 
-One Python file. You'll watch a balance go wrong, fix it three different ways, and see why the database fix is the one that survives multiple servers:
+Without the sleep, the same bug happens maybe once in a million runs. Tests pass, and production loses sales every week. The sleep does not create the bug. It only widens a gap that is always there, so you can see it on every run.
+
+## 2. Fix it with one lock
+
+**Code.** Add this to the end of `shop.py`. The whole read, pause, write now sits inside `with lock:`.
 
 ```python
-import threading, sqlite3
-
-# 1. THE RACE: check-then-act on shared state
-balance = 1000
-def withdraw_racy(amount):
-    global balance
-    if balance >= amount:          # CHECK
-        for _ in range(1000): pass # a tiny delay — production has network calls here
-        balance -= amount          # ACT: by now the check may be stale
-threads = [threading.Thread(target=withdraw_racy, args=(100,)) for _ in range(20)]
-[t.start() for t in threads]; [t.join() for t in threads]
-print(f"racy balance: {balance}   (should never go below 0)")
-
-# 2. DEFENSE 1 — don't share: give each worker its own state, combine at the end
-results = []
-lock_free = threading.local()
-def work_isolated(i): results.append(i * 2)      # no shared mutable decision
-ts = [threading.Thread(target=work_isolated, args=(i,)) for i in range(20)]
-[t.start() for t in ts]; [t.join() for t in ts]
-print(f"isolated: {len(results)} results, no shared decision to corrupt")
-
-# 3. DEFENSE 3 — make check-and-act ONE atomic operation (a lock, narrowly scoped)
-balance = 1000
+# --- Step 2: one lock around read-pause-write ---
 lock = threading.Lock()
-def withdraw_locked(amount):
-    global balance
-    with lock:                     # the check and the act are now inseparable
-        if balance >= amount:
-            balance -= amount
-ts = [threading.Thread(target=withdraw_locked, args=(100,)) for _ in range(20)]
-[t.start() for t in ts]; [t.join() for t in ts]
-print(f"locked balance: {balance}   (never negative)")
 
-# 4. THE REAL FIX at scale — push the check into the database write itself
-db = sqlite3.connect(":memory:", check_same_thread=False)
-db.execute("CREATE TABLE acct(id INT PRIMARY KEY, balance INT)")
-db.execute("INSERT INTO acct VALUES (1, 1000)"); db.commit()
-def withdraw_db(amount):
-    cur = db.execute("UPDATE acct SET balance = balance - ? WHERE id = 1 AND balance >= ?",
-                     (amount, amount))            # one statement: no window to race in
-    db.commit()
-    return cur.rowcount                            # 0 rows = insufficient funds, cleanly
-ts = [threading.Thread(target=withdraw_db, args=(100,)) for _ in range(20)]
-[t.start() for t in ts]; [t.join() for t in ts]
-print("db balance:", db.execute("SELECT balance FROM acct").fetchone()[0])
+def checkout_locked(name):
+    global sold
+    with lock:                 # one thread at a time inside this block
+        seen = sold
+        time.sleep(0.01)
+        sold = seen + 1
+    print(f"{name}: read {seen}, wrote {seen + 1}")
+
+run(checkout_locked)
 ```
 
-Expected results: the racy version usually ends negative — twenty threads each saw a balance that was true when they checked it and false by the time they acted. The lock fixes it *within one process*, which is exactly its limit: run two copies of your service and the in-process lock protects nothing, because each process has its own. The database version is the one that survives horizontal scaling, because the check lives inside the write and the engine enforces it. Note the shape of the fix in both working cases — you didn't add more checking, you removed the *window* between check and act.
+**Output** (new lines only):
+
+```text
+t1: read 0, wrote 1
+t2: read 1, wrote 2
+t3: read 2, wrote 3
+t4: read 3, wrote 4
+t5: read 4, wrote 5
+sold: 5 (expected 5), took 0.05s
+```
+
+**Notice:** each thread now reads the value the previous one wrote. The count is right, but the run took 5 times longer, because the threads now sleep one after another.
+
+## 3. Shrink the lock: correct and fast
+
+A lock that covers slow work turns parallel threads into a queue. The receipt does not touch `sold`, so it does not need the lock. Only the read and the write must stay together, and that part takes microseconds.
+
+```mermaid
+flowchart LR
+  A["Step 2: wide lock<br/>receipt + update inside<br/>5 x 10 ms in a row"] -- "sold 5, 0.05s" --> R[Result]
+  B["Step 3: narrow lock<br/>receipt outside, in parallel<br/>only sold += 1 inside"] -- "sold 5, 0.01s" --> R
+```
+
+**Code.** Add:
+
+```python
+# --- Step 3: slow work outside the lock, only the update inside ---
+def checkout_narrow(name):
+    global sold
+    time.sleep(0.01)           # receipt: no shared data, runs in parallel
+    with lock:
+        sold += 1              # read and write together, microseconds
+
+run(checkout_narrow)
+```
+
+**Output** (new lines only):
+
+```text
+sold: 5 (expected 5), took 0.01s
+```
+
+**Notice:** the count is still 5 and the time is back to 0.01s. Keep slow I/O outside the lock.
+
+## Common mistake: locking only the write
+
+It looks safe, because the line that changes `sold` is inside the lock.
+
+```python
+def checkout_wrong(name):
+    global sold
+    seen = sold
+    time.sleep(0.01)
+    with lock:                 # BUG: the lock covers only the write
+        sold = seen + 1
+
+run(checkout_wrong)
+```
+
+**Output:**
+
+```text
+sold: 1 (expected 5), took 0.01s
+```
+
+**Fix:** the read must sit inside the same `with lock:` as the write. A stale value read outside the lock stays stale.
+
+## Recap
+
+- `x = x + 1` across threads is three steps: read, compute, write. Another thread can run between them.
+- Put the read and the write inside one `with lock:`.
+- Keep the lock narrow: slow work such as I/O goes outside it.
+
+**Try it:** change `range(1, 6)` to `range(1, 21)` in `run()`. Predict the three `sold` lines and the three times, then run it.
 
 ## Check yourself
 
-1. A colleague fixes a race by adding a retry loop around the failing operation. Why is this usually not a fix?
-2. Your service passes all concurrency tests locally, then corrupts data in production. What's the most likely difference?
-3. You add `async` to a function that spends its time doing CPU-heavy image resizing. What happens to throughput, and why?
+1. You delete the `time.sleep(0.01)` from step 1 and the counter shows 5. Is the bug fixed?
+2. Your shop runs as 3 separate processes, each with its own `lock`. Does step 3 still count correctly?
 
 <details><summary>See answers</summary>
 
-1. Because a retry re-runs the same check-then-act sequence and can hit the same window again — it makes the bug rarer, not absent, which is worse: it now fails unpredictably in production instead of reproducibly in testing. Fixes remove the window (atomic operations, narrow locks, database constraints); retries only change the odds.
-2. Production runs multiple processes or multiple machines, and your local test ran one process. In-process locks and in-memory state protect nothing across processes. The defense that survives is the one enforced somewhere shared — the database, or a distributed lock if you truly need one.
-3. Throughput doesn't improve and may get worse. Async interleaves *waiting*, not computing: while one coroutine resizes an image, it holds the event loop and nothing else progresses. CPU-bound work needs multiple processes (or a language without a global interpreter lock, or a native library that releases it) — async is the wrong tool for it.
+1. No. The thread switch between read and write becomes rare, not impossible. The sleep only made it happen every time.
+2. No. A `threading.Lock` lives inside one process. Each process has its own `sold` and its own lock. To count across processes, let one shared place do the read and write in one step, such as a database `UPDATE ... SET sold = sold + 1`.
 
 </details>
 
-## Key takeaways
+**Read more:** async/await versus threads versus processes, Python's GIL, and deadlock between two locks each get their own lesson later in the series.
 
-- Almost every concurrency bug is check-then-act; you design it away, not test it away.
-- Defenses in order: don't share (queues between owners), make it immutable, push atomicity down to DB/Redis/queue, and only then lock — narrowly, never across I/O.
-- Deadlocks need a cycle: fixed lock ordering and acquisition timeouts break it; databases detect it for you.
-- Async/await overlaps *waiting* on one thread — a gift for I/O fan-out, a trap for CPU work, and still racy between awaits.
-
-*Next up — Part 9: Git, Testing, Code Review — the Real Job Skills.*
+*Next up — Part 9: Find the Commit That Broke It: a Test Plus git bisect run.*

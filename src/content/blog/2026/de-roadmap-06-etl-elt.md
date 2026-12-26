@@ -8,6 +8,7 @@ lang: en
 translationKey: de-roadmap-06
 series: de-roadmap
 part: 6
+runnable: true
 ---
 
 Every night, a pipeline copies yesterday's orders from the app database into the warehouse. By the end of this lesson you will have built one that copies **only the rows that changed**. Running it twice by mistake will be safe. You need basic Python and SQL.
@@ -160,6 +161,7 @@ rows in target: 4
 
 If you save the watermark **before** the load, a crash loses data with no error.
 
+<!-- norun -->
 ```python
 def run_wrong(now):
     rows = db.execute("SELECT * FROM source WHERE updated_at > ? AND updated_at <= ?",

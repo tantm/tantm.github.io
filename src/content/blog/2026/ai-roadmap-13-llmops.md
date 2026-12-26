@@ -119,4 +119,4 @@ Expected results: step 1 is where the surprise usually is — teams optimizing t
 - Latency splits into first-token (stream it — the free fix) and pipeline time (parallelize the chain, batch the non-interactive at half price).
 - The provider is a dependency: timeouts, backoff, idempotency, a queue for spikes, and a pre-decided degradation path — measured, tagged, and evaled like everything else in this series.
 
-*Next up — Part 14: Senior AI Engineer: Architecture, Security, Responsibility — the series finale.*
+*Next up — Part 14: Senior AI Engineer: Architecture, Security, Responsibility.*

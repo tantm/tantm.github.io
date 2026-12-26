@@ -18,6 +18,7 @@ import {
 } from '../../lib/posts';
 import { AUTHOR, AUTHOR_TITLE, AVATAR } from '../../consts';
 import { localePath, useT } from '../../i18n';
+import { planFromMarkdown, filesAfter } from '../../lib/io-plan';
 
 export async function getStaticPaths() {
   const posts = await getPublishedPosts();
@@ -25,9 +26,25 @@ export async function getStaticPaths() {
 }
 
 const { post } = Astro.props;
-const { title, description, date, updated, category, tags, lang, series, part } = post.data;
+const { title, description, date, updated, category, tags, lang, series, part, runnable } = post.data;
 const catSlug = category.toLowerCase();
 const { Content, headings } = await render(post);
+
+// Bài runnable: tính trước mỗi khối code thuộc file nào, và các file người đọc đã có
+// từ các Part trước của cùng series (cùng ngôn ngữ). Client đọc JSON này để chạy code.
+let ioPlan: string | null = null;
+if (runnable) {
+  let base: Record<string, string> = {};
+  if (series && part) {
+    const earlier = (await getPublishedPosts())
+      .filter((p) => p.data.series === series && p.data.lang === lang && (p.data.part ?? 0) < part)
+      .sort((a, b) => (a.data.part ?? 0) - (b.data.part ?? 0));
+    for (const p of earlier) base = filesAfter(planFromMarkdown(p.body ?? ''), base);
+  }
+  const blocks = planFromMarkdown(post.body ?? '');
+  ioPlan = JSON.stringify({ base, blocks }).replace(/</g, '\\u003c');
+}
+
 const allPosts = await getPublishedPosts();
 /* Bài thuộc series → prev/next theo series; bài lẻ → theo ngày */
 const dateNeighbors = getPostNeighbors(allPosts, post);
@@ -96,7 +113,8 @@ const switchUrl = translationUrl ?? localePath(lang === 'en' ? 'vi' : 'en', '/')
 
       <TableOfContents headings={headings} mobile lang={lang} />
 
-      <div class="prose" id="prose">
+      {ioPlan && <script type="application/json" id="io-plan" set:html={ioPlan} />}
+      <div class="prose" id="prose" data-runnable={runnable ? 'python' : undefined}>
         <Content />
       </div>
 
@@ -158,6 +176,12 @@ const switchUrl = translationUrl ?? localePath(lang === 'en' ? 'vi' : 'en', '/')
       });
       wrap.appendChild(btn);
     });
+  </script>
+
+  <!-- IO cards: code + output thành một thẻ; bài runnable có nút Run/Edit (Pyodide) -->
+  <script>
+    import { initIoCards } from '../../lib/io-cards';
+    initIoCards();
   </script>
 
   <!-- Anchor link cho heading -->

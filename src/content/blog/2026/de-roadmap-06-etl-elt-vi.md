@@ -8,6 +8,7 @@ lang: vi
 translationKey: de-roadmap-06
 series: de-roadmap
 part: 6
+runnable: true
 ---
 
 Mỗi đêm, một pipeline chép đơn hàng hôm qua từ database của app sang warehouse. Bài này dựng một pipeline **chỉ chép những dòng đã thay đổi**. Lỡ chạy hai lần cũng không sao. Yêu cầu: biết Python và SQL cơ bản.
@@ -160,6 +161,7 @@ rows in target: 4
 
 Nếu lưu watermark **trước khi** load, chỉ cần job crash là mất dữ liệu mà không có lỗi nào báo ra.
 
+<!-- norun -->
 ```python
 def run_wrong(now):
     rows = db.execute("SELECT * FROM source WHERE updated_at > ? AND updated_at <= ?",
@@ -201,4 +203,4 @@ night 4 will look for rows after it: 0 found → row 5 is never loaded
 
 **Đọc thêm:** backfill dữ liệu nhiều tháng sẽ có bài riêng ở phần sau của series. Cách phân loại lỗi nào tự retry, lỗi nào cần người xử lý cũng vậy.
 
-*Bài tiếp theo — Phần 7: Apache Spark: khi Pandas không còn đủ.*
+*Bài tiếp theo — Phần 7: Apache Spark: khi pandas không còn đủ.*

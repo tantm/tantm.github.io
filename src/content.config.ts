@@ -18,6 +18,8 @@ const blog = defineCollection({
     // Series (khoá học mini): slug trong SERIES_META + số thứ tự bài (1-based)
     series: z.string().optional(),
     part: z.number().int().positive().optional(),
+    // true = các khối python trong bài chạy được ngay trên trình duyệt (Pyodide), nối tiếp nhau như một file
+    runnable: z.boolean().default(false),
   }),
 });
 

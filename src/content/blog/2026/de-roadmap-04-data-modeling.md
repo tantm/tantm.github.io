@@ -1,6 +1,6 @@
 ---
-title: 'Data Modeling: OLTP vs OLAP, Star Schema'
-description: 'Grain, facts, dimensions, surrogate keys, and SCD Type 2 with real SQL — the modeling craft that decides whether your warehouse answers questions or arguments.'
+title: 'Data Modeling: Turn Six App Tables into a Star Schema'
+description: 'Reshape a small normalized shop database into one fact table and two dimensions in sqlite, then watch the same revenue question drop from 5 joins to 2. Real output at every step.'
 date: 2026-07-30
 category: Data
 tags: [de-roadmap, data-modeling, warehouse, sql]
@@ -8,166 +8,261 @@ lang: en
 translationKey: de-roadmap-04
 series: de-roadmap
 part: 4
+runnable: true
 ---
 
-![One fact table, versioned dimensions — history lives in the dimension, not the fact](images/s02-p04-concept1.png)
+An app database is built for small, fast writes, so analysts have to join many tables for a single question. In this lesson you turn six shop tables into a star schema: one fact table and two dimensions. You need the SQL `JOIN` and `GROUP BY` from Part 2.
 
-S07-P02 told the story of *why* the star schema won. This part is the craft itself — the decisions you actually make when turning "we want to analyze sales" into tables: choosing a grain, designing facts and dimensions, and handling the fact that reality keeps changing under your model. Modeling is the highest-leverage skill in this roadmap: pipelines move data, but the **model decides whether anyone can trust what arrives**.
+## What you will build
 
-## What you'll learn
+The question is "revenue by city and category". Asked of the app tables, it needs 5 joins. Asked of the star schema, it needs 2, and the numbers match:
 
-- Say why OLTP normalizes and OLAP denormalizes — and why mixing them inherits both weaknesses.
-- Declare a grain in one sentence and defend it as the master decision.
-- Design facts (three flavors, additive columns) and dimensions with surrogate keys.
-- Implement SCD Type 2 and run the five-step modeling workflow with real stakeholder questions.
+```text
+OLTP query, joins: 5
+   ('Da Nang', 'Coffee', 6.0)
+   ('Hanoi', 'Coffee', 9.0)
+   ('Hanoi', 'Tea', 7.5)
+…
+star query, joins: 2
+   ('Da Nang', 'Coffee', 6.0)
+   ('Hanoi', 'Coffee', 9.0)
+   ('Hanoi', 'Tea', 7.5)
+same answer: True
+```
 
-**Prerequisites:** S07-P02 (why the star schema won) and Part 2's SQL. Examples are plain SQL — any warehouse or DuckDB works.
+## Five words you need
 
-## 1. Two shapes for two jobs
+| Term | Meaning in one line |
+|---|---|
+| **OLTP** | The app's database: many small writes, each fact stored in exactly one place (normalized). |
+| **OLAP** | The analytics side: few writers, many large reads that group and sum. |
+| **Fact table** | One row per business event, holding the numbers you add up (quantity, amount). |
+| **Dimension table** | One wide row per thing you filter or group by (customer, product). |
+| **Grain** | The sentence "one row in the fact table = one ___". |
 
-The app's database is **normalized**: every fact lives in exactly one place, so a customer's address update touches one row. Perfect for thousands of small writes (OLTP). Ask it an analytical question, though, and you're joining six tables before breakfast.
+## 1. Ask the question of the app tables
 
-The warehouse **denormalizes on purpose**: redundancy is accepted to make questions cheap. One events table, descriptive context around it:
+**Input.** Six normalized tables. Each arrow is one join, labelled with a real row:
 
 ```mermaid
-erDiagram
-    FACT_SALES }o--|| DIM_CUSTOMER : "customer_key"
-    FACT_SALES }o--|| DIM_PRODUCT : "product_key"
-    FACT_SALES }o--|| DIM_STORE : "store_key"
-    FACT_SALES }o--|| DIM_DATE : "date_key"
-    FACT_SALES {
-        int customer_key FK
-        int product_key FK
-        int store_key FK
-        int date_key FK
-        int quantity
-        int amount_cents
-    }
-    DIM_CUSTOMER {
-        int customer_key PK
-        string customer_id "business key"
-        string name
-        string segment
-        string city
-    }
+flowchart LR
+  OI["order_items<br/>101 · product 1 · 2 × 3.0"] -- "order_id 101" --> O["orders<br/>101 · customer 1 · 03-01"]
+  O -- "customer_id 1" --> CU["customers<br/>1 · An · city 1"]
+  CU -- "city_id 1" --> CI["cities<br/>1 · Hanoi"]
+  OI -- "product_id 1" --> P["products<br/>1 · Latte · category 1"]
+  P -- "category_id 1" --> CA["categories<br/>1 · Coffee"]
 ```
 
-Same information, different optimization target. The mistake to avoid is the *mixed* model — half-normalized "because it feels wasteful" — which inherits the weaknesses of both.
+**Code.** Save this as `model.py`:
 
-## 2. Grain: the one decision that rules them all
+```python
+import sqlite3
 
-Before any column list, finish this sentence: **"One row in this fact table represents exactly one ___."** One order *line*? One order? One customer per day? That's the **grain**, and every later decision hangs on it:
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE cities      (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE categories  (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE customers   (id INTEGER PRIMARY KEY, name TEXT, city_id INT);
+CREATE TABLE products    (id INTEGER PRIMARY KEY, name TEXT, category_id INT);
+CREATE TABLE orders      (id INTEGER PRIMARY KEY, customer_id INT, ordered_at TEXT);
+CREATE TABLE order_items (order_id INT, product_id INT, qty INT, unit_price REAL);
 
-- Too coarse (one row per order) and "revenue by product" is unanswerable — the detail is gone forever.
-- Mixed (some rows are lines, some are order totals) and every `SUM` is silently wrong — the most expensive modeling bug there is, because it *looks* fine.
+INSERT INTO cities     VALUES (1, 'Hanoi'), (2, 'Da Nang');
+INSERT INTO categories VALUES (1, 'Coffee'), (2, 'Tea');
+INSERT INTO customers  VALUES (1, 'An', 1), (2, 'Binh', 2), (3, 'Chi', 1);
+INSERT INTO products   VALUES (1, 'Latte', 1), (2, 'Espresso', 1), (3, 'Green tea', 2);
+INSERT INTO orders     VALUES (101, 1, '2026-03-01'), (102, 2, '2026-03-01'),
+                              (103, 3, '2026-03-02');
+INSERT INTO order_items VALUES
+  (101, 1, 2, 3.0), (101, 3, 1, 2.5),
+  (102, 2, 3, 2.0),
+  (103, 1, 1, 3.0), (103, 3, 2, 2.5);
+""")
 
-Rule of thumb: **declare the finest grain the source can support** — you can always aggregate up, never disaggregate down. Write the grain sentence as a comment at the top of the model file; future-you will thank present-you in a code review.
+def show(sql):
+    for row in db.execute(sql):
+        print("  ", row)
 
-## 3. Facts: three flavors you'll actually meet
-
-- **Transaction facts** — one row per event (a sale, a click). Append-only, grows forever; the default.
-- **Periodic snapshots** — one row per entity per period (account balance per day). For "state over time" questions transactions can't answer cheaply.
-- **Accumulating snapshots** — one row per *process*, updated as it moves (an order with placed/shipped/delivered dates). For funnel and lead-time analysis.
-
-And one discipline that pays daily: keep fact columns **additive** where possible (amounts, counts — safe to `SUM` across anything). Ratios and percentages don't add — store numerator and denominator, compute the ratio at query time. Whoever pre-computes `avg_margin_pct` into a fact table dooms every future roll-up of it.
-
-## 4. Dimensions, surrogate keys, and why not just use `customer_id`
-
-Dimensions carry the descriptive context — and each gets a **surrogate key** (a meaningless integer the warehouse assigns) instead of joining on the business key. Three reasons this decades-old habit survives:
-
-1. **Business keys lie**: sources recycle IDs, merge systems collide, "the same customer" arrives with three spellings.
-2. **Integration**: a *conformed* customer dimension with one surrogate key lets sales facts and support-ticket facts agree on who the customer is (S07-P07's data-as-product, at table scale).
-3. **History** — the real reason, next section.
-
-## 5. SCD Type 2: keeping history without losing your mind
-
-A customer moves from Hanoi to Da Nang. Overwrite the city (**Type 1**) and last year's "revenue by city" silently rewrites itself — yesterday's report is no longer reproducible (S07-P10 would like a word). **Type 2** versions the row instead:
-
-| customer_key | customer_id | city | valid_from | valid_to | is_current |
-|---|---|---|---|---|---|
-| 1017 | C-042 | Hanoi | 2024-01-01 | 2026-03-15 | false |
-| 2214 | C-042 | Da Nang | 2026-03-15 | 9999-12-31 | true |
-
-Facts recorded before the move point at key `1017`; facts after point at `2214`. Historical reports stay true *as of when they happened*, and both questions become answerable: "revenue by city *at time of sale*" (join on surrogate key, nothing special) and "current city of every historical customer" (join through the business key filtered to `is_current`).
-
-```sql
--- The classic "as-of" pattern when you must resolve by date:
-SELECT f.amount_cents, d.city
-FROM fact_sales f
-JOIN dim_customer d
-  ON d.customer_id = f.customer_id
- AND f.sold_at >= d.valid_from AND f.sold_at < d.valid_to
+# Revenue by city and category, straight from the app tables
+oltp_sql = """
+SELECT ci.name AS city, ca.name AS category, SUM(oi.qty * oi.unit_price) AS revenue
+FROM order_items oi
+JOIN orders     o  ON o.id  = oi.order_id
+JOIN customers  cu ON cu.id = o.customer_id
+JOIN cities     ci ON ci.id = cu.city_id
+JOIN products   p  ON p.id  = oi.product_id
+JOIN categories ca ON ca.id = p.category_id
+GROUP BY city, category ORDER BY city, category
+"""
+print("OLTP query, joins:", oltp_sql.count("JOIN"))
+show(oltp_sql)
 ```
 
-The honest advice: Type 2 costs pipeline complexity (dbt's snapshot feature exists for exactly this) — apply it to dimensions where history *matters to the business* (customer segment, sales territory), and use cheerful Type 1 overwrites for typo fixes. Declaring which columns are Type 1 vs Type 2 *is* part of the model.
+**Output:**
 
-## 6. A modeling workflow that survives contact with stakeholders
+```text
+OLTP query, joins: 5
+   ('Da Nang', 'Coffee', 6.0)
+   ('Hanoi', 'Coffee', 9.0)
+   ('Hanoi', 'Tea', 7.5)
+```
 
-1. **Collect real questions**, not table wishes: "revenue by product by region, monthly" — ten of these beat any requirements doc.
-2. **Underline the nouns** → dimension candidates; **underline the verbs/numbers** → fact candidates.
-3. **Declare the grain** per fact, out loud, in writing.
-4. **Sketch the star**, and check every collected question can be answered by `metric by dimension, filtered by dimension` against it.
-5. **Decide SCD policy per dimension column** — this is a *business* conversation ("does old segment matter?"), not a technical one.
+**Notice:** the answer is correct, but 5 of the 8 lines in the query are joins. Every analyst repeats them for every question.
 
-Twenty minutes of this before writing SQL routinely saves weeks of remodeling after.
+## 2. Flatten the lookups into two dimensions
 
-## Practice (30 minutes — DuckDB or any SQL engine)
+**Code.** Add to the end of `model.py`. Each dimension pre-joins a chain of lookup tables once:
 
-Feel the SCD Type 2 machinery with five rows:
-
-```sql
+```python
+# Dimensions: one wide row per customer and per product
+db.executescript("""
 CREATE TABLE dim_customer AS
-SELECT * FROM (VALUES
-  (1017, 'C-042', 'Hanoi',   DATE '2024-01-01', DATE '2026-03-15', false),
-  (2214, 'C-042', 'Da Nang', DATE '2026-03-15', DATE '9999-12-31', true)
-) t(customer_key, customer_id, city, valid_from, valid_to, is_current);
+SELECT cu.id AS customer_key, cu.name AS customer, ci.name AS city
+FROM customers cu JOIN cities ci ON ci.id = cu.city_id;
 
-CREATE TABLE fact_sales AS
-SELECT * FROM (VALUES
-  ('C-042', DATE '2025-06-01', 100),   -- sold while in Hanoi
-  ('C-042', DATE '2026-05-01', 250)    -- sold after the move
-) t(customer_id, sold_at, amount_cents);
-
--- 1. Revenue by city AS OF sale time (the as-of join):
-SELECT d.city, SUM(f.amount_cents)
-FROM fact_sales f JOIN dim_customer d
-  ON d.customer_id = f.customer_id
- AND f.sold_at >= d.valid_from AND f.sold_at < d.valid_to
-GROUP BY d.city;
-
--- 2. All revenue attributed to each customer's CURRENT city:
-SELECT d.city, SUM(f.amount_cents)
-FROM fact_sales f JOIN dim_customer d
-  ON d.customer_id = f.customer_id AND d.is_current
-GROUP BY d.city;
-
--- 3. Break it: what does a plain business-key join (no date filter) return?
-SELECT count(*) FROM fact_sales f JOIN dim_customer d ON d.customer_id = f.customer_id;
+CREATE TABLE dim_product AS
+SELECT p.id AS product_key, p.name AS product, ca.name AS category
+FROM products p JOIN categories ca ON ca.id = p.category_id;
+""")
+print("dim_customer:"); show("SELECT * FROM dim_customer")
+print("dim_product:");  show("SELECT * FROM dim_product")
 ```
 
-Then, on paper: take three real questions from your own work, run workflow steps 1–4 (nouns → dimensions, verbs → facts, grain sentence, star sketch), and check each question reads as *metric by dimension*.
+**Output:**
 
-Expected results: query 1 splits revenue 100/Hanoi, 250/Da Nang — history preserved; query 2 puts all 350 in Da Nang — both answers are correct *for different questions*, which is the whole point of Type 2. Query 3 returns 4 rows from 2 facts — the double-count trap that the date filter (or surrogate key) exists to prevent.
+```text
+dim_customer:
+   (1, 'An', 'Hanoi')
+   (2, 'Binh', 'Da Nang')
+   (3, 'Chi', 'Hanoi')
+dim_product:
+   (1, 'Latte', 'Coffee')
+   (2, 'Espresso', 'Coffee')
+   (3, 'Green tea', 'Tea')
+```
+
+**Notice:** `'Hanoi'` is now stored twice. That repetition is deliberate. A warehouse trades a little storage for fewer joins.
+
+## 3. Pick the grain and build the fact table
+
+Before writing the fact table, finish the sentence: **one row = one order line.** That is the finest detail the source has, so any coarser report can still be summed from it.
+
+**Code.** Add:
+
+```python
+# Fact: grain = one row per order line
+db.execute("""
+CREATE TABLE fact_sales AS
+SELECT o.ordered_at AS sale_date, o.customer_id AS customer_key,
+       oi.product_id AS product_key, oi.qty AS quantity,
+       oi.qty * oi.unit_price AS amount
+FROM order_items oi JOIN orders o ON o.id = oi.order_id
+""")
+print("fact_sales:"); show("SELECT * FROM fact_sales")
+```
+
+**Output:**
+
+```text
+fact_sales:
+   ('2026-03-01', 1, 1, 2, 6.0)
+   ('2026-03-01', 1, 3, 1, 2.5)
+   ('2026-03-01', 2, 2, 3, 6.0)
+   ('2026-03-02', 3, 1, 1, 3.0)
+   ('2026-03-02', 3, 3, 2, 5.0)
+```
+
+**Notice:** 5 order lines in, 5 fact rows out. `amount` is already computed, so later queries just `SUM` it.
+
+## 4. Ask the same question of the star
+
+**Input.** The new shape: one fact in the middle, each dimension one join away.
+
+```mermaid
+flowchart LR
+  C["dim_customer<br/>1 · An · Hanoi"] -- "customer_key 1" --- F["fact_sales<br/>03-01 · cust 1 · prod 1<br/>qty 2 · amount 6.0"]
+  F -- "product_key 1" --- P["dim_product<br/>1 · Latte · Coffee"]
+```
+
+**Code.** Add:
+
+```python
+# The same question, asked of the star
+star_sql = """
+SELECT c.city, p.category, SUM(f.amount) AS revenue
+FROM fact_sales f
+JOIN dim_customer c ON c.customer_key = f.customer_key
+JOIN dim_product  p ON p.product_key  = f.product_key
+GROUP BY c.city, p.category ORDER BY c.city, p.category
+"""
+print("star query, joins:", star_sql.count("JOIN"))
+show(star_sql)
+print("same answer:", db.execute(oltp_sql).fetchall() == db.execute(star_sql).fetchall())
+```
+
+**Output:**
+
+```text
+star query, joins: 2
+   ('Da Nang', 'Coffee', 6.0)
+   ('Hanoi', 'Coffee', 9.0)
+   ('Hanoi', 'Tea', 7.5)
+same answer: True
+```
+
+**Notice:** the query now reads like the question: *revenue* by *city* and *category*. A new question such as "revenue by product per day" is still at most 2 joins.
+
+## Common mistake: mixing two grains in one fact
+
+Someone adds the order total to each line row "so it is handy".
+
+```python
+# Mixed grain: each line row also carries its whole order's total
+db.execute("""
+CREATE TABLE fact_mixed AS
+SELECT oi.order_id, oi.qty * oi.unit_price AS amount,
+       (SELECT SUM(x.qty * x.unit_price) FROM order_items x
+        WHERE x.order_id = oi.order_id) AS order_total
+FROM order_items oi
+""")
+print("fact_mixed:"); show("SELECT * FROM fact_mixed")
+show("SELECT SUM(amount), SUM(order_total) FROM fact_mixed")
+```
+
+**Output:**
+
+```text
+fact_mixed:
+   (101, 6.0, 8.5)
+   (101, 2.5, 8.5)
+   (102, 6.0, 6.0)
+   (103, 3.0, 8.0)
+   (103, 5.0, 8.0)
+   (22.5, 39.0)
+```
+
+**Fix:** true revenue is 22.5, but `SUM(order_total)` says 39.0 with no error. Keep one grain per fact table. Put order-level numbers in a separate fact at order grain.
+
+## Recap
+
+- OLTP normalizes so each write touches one row. OLAP accepts repetition so each question needs few joins.
+- Declare the grain first, at the finest level the source supports.
+- A star schema is one fact (events and numbers) plus dimensions (things to group by), each one join away.
+
+**Try it:** add a `dim_date` with columns `sale_date` and `weekday`. Predict how many joins "revenue by weekday and category" needs, then run it.
 
 ## Check yourself
 
-1. A fact table mixes order-line rows and order-total rows. What symptom appears, and why is it the most expensive kind of modeling bug?
-2. Why store `amount_cents` and `quantity` but never `avg_margin_pct` in a fact table?
-3. Marketing asks "revenue by customer segment" — but segments were reshuffled last quarter. What must be true of `dim_customer` for both the historical and the current-view answer to exist?
+1. A manager wants "revenue by product". Why would a fact at grain "one row per order" fail?
+2. Customer Binh moves to Hanoi and you update `dim_customer`. What happens to last month's "revenue by city"?
 
 <details><summary>See answers</summary>
 
-1. Every `SUM` silently double-counts (line amounts plus their own totals) while looking perfectly plausible — no error, no NULL, just wrong numbers that pass review. Mixed grain breaks the one contract every aggregation relies on.
-2. Amounts and counts are additive — safe to `SUM` across any slice. A pre-computed ratio doesn't aggregate (the average of averages is not the average); store numerator and denominator, derive the ratio at query time.
-3. Segment must be an SCD Type 2 column: versioned rows with validity dates and surrogate keys. Then "revenue by segment at time of sale" joins on surrogate key/as-of date, and "revenue by current segment" joins through the business key filtered to `is_current` — both from the same dimension.
+1. An order row has no single product. Order 101 holds a Latte and a Green tea, and that detail is gone once lines are summed into the order.
+2. Binh's old sales now count under Hanoi, so last month's report changes. Keeping history in a dimension is called SCD Type 2, covered in its own lesson.
 
 </details>
 
-## Key takeaways
+**Read more:** surrogate keys and slowly changing dimensions (SCD Type 1 and 2) get their own lesson. So do snapshot facts and a workflow from business questions to a star.
 
-- OLTP normalizes so writes touch one place; OLAP denormalizes so questions touch few joins — mixing the two inherits both weaknesses.
-- Grain is the master decision: finest supportable grain, declared in a sentence, one grain per fact table.
-- Store additive numbers; keep surrogate keys because business keys lie and history needs them.
-- SCD Type 2 makes yesterday's reports reproducible — apply it where history matters, Type 1 where it doesn't, and write the policy down.
-
-*Next up — Part 5: Data Warehouse & the Medallion Architecture.*
+*Next up — Part 5: Bronze, Silver, Gold: Build a Three-Layer Warehouse in SQLite.*

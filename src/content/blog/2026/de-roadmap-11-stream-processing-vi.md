@@ -133,4 +133,4 @@ Kết quả mong đợi: khối 1 đẩy cái 100 tới muộn vào window nơi 
 - Window theo event time, và coi watermark là chính sách trung thực tường minh: nhanh-mà-thiếu vs đủ-mà-trễ là lựa chọn theo từng use case, với late data được đếm và định tuyến, không bao giờ lặng lẽ vứt.
 - Streaming là cái giá trả cho độ tươi: batch cho thứ đọc hằng ngày, stream cho thứ hành động trong giây, micro-batch cho dải giữa — và đổ cả hai vào cùng bảng lakehouse.
 
-*Tiếp theo — Phần 12: Data quality & testing: niềm tin là một feature.*
+*Tiếp theo — Phần 12: Data quality & testing: tin được pipeline của mình.*

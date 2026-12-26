@@ -103,4 +103,4 @@ Kết quả mong đợi: prompt few-shot thường tự nó khép phần lớn k
 - LoRA đóng băng base và train adapter tí hon: thử nghiệm rẻ, artifact cỡ megabyte version như code, cùng model dù tự host hay đi thuê.
 - Dataset là sản phẩm: vài trăm ví dụ được curate, test set canh bằng ví tiền, distillation đào từ log — và model đã tune là một deployment có re-tune trong tương lai, không phải một lễ tốt nghiệp.
 
-*Tiếp theo — Phần 12: Evals: test hệ thống AI như một kỹ sư.*
+*Tiếp theo — Phần 12: Evals & observability cho LLM apps.*

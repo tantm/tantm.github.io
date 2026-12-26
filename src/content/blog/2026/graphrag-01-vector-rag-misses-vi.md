@@ -9,6 +9,7 @@ translationKey: graphrag-01-vector-rag-misses
 series: graphrag
 part: 1
 draft: true
+runnable: true
 ---
 
 Series này dựng từng phần một pipeline RAG chạy trên knowledge graph, cuối khoá có eval. Phần 1 cho thấy vì sao cần nó: một retriever theo từ khoá trả lời trượt câu hỏi cần ghép hai sự kiện nằm ở hai tài liệu. Yêu cầu: biết Python cơ bản.

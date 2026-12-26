@@ -177,4 +177,4 @@ Kết quả mong đợi: dev tạo 1 file, prod tạo 3 — cùng code, khác tf
 - Outputs là hợp đồng: giá trị trả về của module và giao diện giữa các config — đặt tên và giữ gìn như public API.
 - Layout: module dùng chung + thư mục theo env, nơi các môi trường *chỉ* khác nhau ở tfvars — bất biến giữ staging trung thực.
 
-*Bài tiếp theo — Phần 7: Modules: Abstraction đúng cách.*
+*Bài tiếp theo — Phần 7: Module: abstraction đúng cách.*

@@ -133,4 +133,4 @@ Expected results: block 1 puts the late 100 into the window where it *arrived*, 
 - Window by event time, and treat watermarks as an explicit honesty policy: fast-but-incomplete vs complete-but-delayed is a choice you make per use case, with late data counted and routed, never silently dropped.
 - Streaming is a cost paid for freshness: batch what's read daily, stream what's acted on in seconds, micro-batch the middle — and land both in the same lakehouse tables.
 
-*Next up — Part 12: Data Quality & Testing: Trust as a Feature.*
+*Next up — Part 12: Data Quality & Testing: Trust Your Pipelines.*

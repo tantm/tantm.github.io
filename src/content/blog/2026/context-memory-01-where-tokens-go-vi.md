@@ -9,6 +9,7 @@ translationKey: context-memory-01-where-tokens-go
 series: context-memory
 part: 1
 draft: true
+runnable: true
 ---
 
 Series này trả lời câu hỏi: cái gì nên vào context window của agent, vì sao, đo bằng số thật. Phần 1 bắt đầu từ việc đếm: token của prompt đang nằm ở đâu? Bạn sẽ in bảng ngân sách cho từng phần và cắt history trước khi tràn. Yêu cầu: biết Python cơ bản.

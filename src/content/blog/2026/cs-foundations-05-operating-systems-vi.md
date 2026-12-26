@@ -1,6 +1,6 @@
 ---
-title: 'Kiến thức OS đứng sau mọi sự cố production'
-description: 'OOMKilled, "too many open files", load average 40, zombie process — năm ý tưởng OS, mỗi ý được dạy bởi chính sự cố mà nó giải thích, kèm playbook triage hai phút.'
+title: 'Too many open files: tự gây leak file descriptor rồi sửa nó'
+description: 'Làm một service Python nhỏ chết vì "Too many open files" trong chưa tới một giây, tìm file bị leak qua /proc, rồi sửa bằng một câu lệnh `with`. Chỉ cần Linux và thư viện chuẩn của Python.'
 date: 2026-07-30
 category: Developer
 tags: [cs-foundations, os, linux]
@@ -11,130 +11,217 @@ cover: images/s01-p05-hero.png
 part: 5
 ---
 
-Operating systems là môn ai cũng ngủ gật trong lớp, rồi gặp lại nó lúc 2 giờ sáng trong một sự cố production. Nên phần này dạy ngược: **năm thông điệp sự cố có thật trước, khái niệm OS giải thích từng cái sau.** Đọc xong, `top` thôi là một bức tường số và trở thành một câu chuyện bạn đọc được.
+Service chạy ổn mấy ngày liền, rồi bỗng báo lỗi `Too many open files`. Trong bài này, bạn sẽ cố tình gây ra lỗi đó, nhìn từ bên ngoài process để tìm file bị leak, rồi sửa code. Yêu cầu: biết Python cơ bản và dùng được shell Linux.
 
-## Bạn sẽ học được gì
+## Bạn sẽ dựng được gì
 
-- Đọc `top` như một chẩn đoán: máy đang tính, đang chờ, hay đang bị móc túi CPU.
-- Giải thích được exit code 137 và tìm ra hồ sơ giấy tờ của OOM killer bằng một lệnh.
-- Nhận ra leak file descriptor và biết vì sao nâng trần là cách sửa sai.
-- Chạy playbook triage hai phút phủ năm triệu chứng production phổ biến nhất.
+Một handler xử lý đơn hàng nhỏ, chạy hai lần. Bản bị leak chết ở đơn thứ 18. Bản đã sửa chạy hết 100 đơn và lúc nào cũng chỉ giữ 3 file mở.
 
-**Cần biết trước:** Phần 2 (process, memory, câu hỏi CPU-bound vs I/O-bound). Không cần biết Linux chuyên sâu.
-
-## 1. `OOMKilled` — memory là lời hứa, không phải sự thật
-
-Phần 2 giới thiệu heap; đây là nửa hợp đồng phía OS. Linux **overcommit** (hứa nhiều memory hơn nó có, đánh cược không ai dùng hết cùng lúc). Khi process xin memory, kernel gật đầu một cách lạc quan — các page chỉ thành thật khi bị *chạm vào*. Nên "xin 8 GB ngon lành" và "chết khi chạm tới GB thứ 6" có thể cùng đúng.
-
-Khi memory vật lý thật sự cạn, **OOM killer** thức dậy, chấm điểm mọi process (đại khái: đứa ăn nhiều nhất thắng), và giết một đứa — thường là của bạn, thường là giữa request, exit code 137. Các sự thật triage đáng giá:
-
-- **RSS** (resident, RAM thật) mới là con số phải nhìn, không phải virtual size — `ps aux` hiện cả hai, và khoảng cách giữa chúng chính là lời hứa overcommit.
-- RSS leo dốc chậm qua nhiều ngày là leak; hình răng cưa là garbage collection bình thường; cú nhảy bậc thang là cái DataFrame khổng lồ ai đó nạp nguyên khối.
-- `dmesg | grep -i oom` nói chính xác ai bị giết và vì sao — giấy chứng tử của sự cố, và câu lệnh đầu tiên đáng học thuộc.
-
-## 2. Load average 40 trên 8 core — hàng đợi chạy
-
-Dòng đầu của `top`: `load average: 40.1, 35.2, 20.0`. Load average là **số process trung bình đang muốn CPU** (đang chạy + chờ chạy + — trên Linux — kẹt trong disk I/O không ngắt được). Hai cách đọc cùng một con số:
-
-- Load 40, CPU 100% → bốn mươi task giành nhau tám core; mỗi đứa được khoảng một phần năm core. Bão hoà **CPU-bound** kinh điển. Máy đang tính.
-- Load 40, CPU gần như *rảnh* → bốn mươi task kẹt chờ disk hoặc network filesystem. Dồn toa **I/O-bound** kinh điển. Máy đang chờ — và thêm CPU sẽ không sửa được gì.
-
-Riêng phân biệt đó — cùng triệu chứng, thuốc ngược nhau — đã là phần lớn giá trị của việc hiểu scheduler. Cứ coi scheduler như một hàng đợi công bằng, preempt task mỗi vài mili-giây; cơ chế sâu hơn hiếm khi đổi việc bạn làm tiếp theo.
-
-Một khoản riêng của cloud: trên instance chia sẻ, `%st` (steal) là hypervisor đem thời gian CPU của bạn cho người khác. Con instance burstable cạn credit hiện hình đúng ở đây.
-
-## 3. `Too many open files` — mọi thứ là file descriptor
-
-Socket, file log, pipe, connection database — với kernel tất cả là **file descriptor**, và mỗi process có một trần (`ulimit -n`, thường vài nghìn). Sự cố kinh điển: service dưới tải bắt đầu từ chối connection *mới* trong khi connection cũ vẫn chạy, log ngập `EMFILE`.
-
-Chín mươi phần trăm nguyên nhân là **leak descriptor**: connection mở mà không đóng trên đường lỗi, response body bị bỏ rơi giữa chừng. Cách sửa là cấu trúc, không phải nâng trần — các cấu trúc `with` / `defer` / try-with-resources của ngôn ngữ tồn tại chính xác cho việc này. Nâng `ulimit` là chính đáng cho server bận thật (trần mặc định vốn dè dặt), nhưng nâng để *chạy đua với leak* chỉ là dời lịch sự cố. Chẩn đoán: `ls /proc/<pid>/fd | wc -l` — nhìn nó leo.
-
-## 4. Cú deploy bị treo — signal và graceful shutdown
-
-Orchestrator "dừng" một process theo hai màn: **SIGTERM** ("làm nốt rồi nghỉ nhé") … thời gian ân hạn … **SIGKILL** ("không hỏi nữa"). SIGKILL không thể bắt được — process không có cơ hội flush buffer, commit offset, hay đóng transaction.
-
-Điều này giải thích cả một họ sự cố: file ghi dở sau deploy, consumer xử lý lại hàng nghìn message vì offset chết cùng process, request rơi giữa đường bay.
-
-Cách sửa là một *thói quen*: bắt SIGTERM — ngừng nhận việc mới, làm nốt việc dở, thoát — và bảo đảm nó gọn trong thời gian ân hạn.
-
-Hai bẫy con đáng biết. Trong container, app chạy sau một cái shell làm PID 1 thì signal có thể không bao giờ tới nơi (dùng `exec` trong entrypoint). Còn một *zombie* trong `top` (state `Z`) đã chết rồi, chỉ đang chờ process cha đến nhận exit code — bug của cha, không phải thứ giết thêm lần nữa được.
-
-## 5. Container bị bóp — container *chính là* một process
-
-Mental model mở khoá ops hiện đại: container **không phải một máy ảo nhỏ**. Nó là một process Linux bình thường khoác hai tính năng kernel: **namespace** (góc nhìn riêng về filesystem, network, PID) và **cgroup** (trần cứng về CPU và memory). Ba sự cố được giải thích tức thì:
-
-- Container `OOMKilled` ở 512 MB trong khi host còn 60 GB trống — bức tường là trần *cgroup*, không phải cái máy. Mục 1, bản thu nhỏ.
-- Service chậm bí ẩn trong khi CPU host rảnh — **CPU throttling**: quota cgroup cạn cho chu kỳ này; container đứng chờ, vô hình với `top` mức host.
-- JVM/runtime size theo memory của host bên trong một container nhỏ — runtime đọc cái máy chứ không đọc cgroup (runtime hiện đại đã hiểu container; cấu hình sai thì diễn lại vở kinh điển này).
-
-Mọi thứ từ mục 1–4 áp dụng *bên trong* container, với trần cgroup là những bức tường mới, gần hơn.
-
-## 6. Playbook triage hai phút
-
-Năm sự cố nén thành một trình tự cố định:
-
-1. `top` → load vs CPU%: đang tính, đang chờ, hay đang bị móc túi (`%st`)?
-2. Memory: xu hướng RSS của kẻ tình nghi (`ps aux --sort=-rss | head`), rồi `dmesg | grep -i oom` xem các vụ giết.
-3. Descriptor: `ls /proc/<pid>/fd | wc -l` so với `ulimit -n`.
-4. Cột state: `D` (kẹt I/O) hay `Z` (zombie — nhìn sang process cha).
-5. Trong container: kiểm trần cgroup *trước tiên* — các bức tường gần hơn cái máy.
-
-## Thực hành (20 phút — tự gây ra ba sự cố trong số này)
-
-Chạy trên bất kỳ máy Linux hay container nào bạn dám ép tải. Mỗi khối tái hiện một sự cố ở trên, để triệu chứng trở thành thứ bạn đã *nhìn thấy*, không phải chỉ đọc.
-
-```bash
-# 1. Xem memory được hứa, rồi thành thật (khoảng cách overcommit)
-python3 -c "
-import time
-big = bytearray(300 * 1024 * 1024)      # đã xin
-print('đã xin; xem RSS ngay'); time.sleep(5)
-for i in range(0, len(big), 4096): big[i] = 1   # đã chạm -> giờ mới là RAM thật
-print('đã chạm; xem lại RSS'); time.sleep(15)" &
-sleep 3;  ps -o pid,rss,vsz,cmd -p $!    # VSZ to, RSS nhỏ
-sleep 12; ps -o pid,rss,vsz,cmd -p $!    # RSS đuổi kịp: lời hứa đến hạn
-
-# 2. CPU-bound vs I/O-bound: cùng load average, nghĩa ngược nhau
-nproc                                     # máy bạn mấy core
-for i in $(seq 1 8); do (while :; do :; done) & done   # 8 kẻ đốt CPU
-uptime; top -bn1 | head -3                # load leo, %Cpu(s) us gần 100
-kill %1 %2 %3 %4 %5 %6 %7 %8 2>/dev/null
-
-# 3. File descriptor đếm được — nhìn nó leo
-python3 -c "
-import socket, time, os
-socks = []
-for i in range(200):
-    s = socket.socket(); socks.append(s)      # mở mà không đóng: hình dạng của leak
-print('pid', os.getpid()); time.sleep(20)" &
-sleep 2; ls /proc/$!/fd | wc -l; ulimit -n   # số đếm so với trần
-wait 2>/dev/null
-
-# 4. Giấy chứng tử (trên máy từng có vụ OOM kill)
-dmesg 2>/dev/null | grep -i -m3 "killed process" || echo "máy này chưa ghi nhận OOM kill"
+```text
+order 18: [Errno 24] Too many open files: 'orders/order-018.json'
+...
+handled 100 orders, open fds: 3
+total amount: 50500.0
 ```
 
-Kết quả mong đợi: ở khối 1, virtual size (VSZ) nhảy lên ngay trong khi RSS vẫn nhỏ — khoảng cách đó *chính là* lời hứa overcommit — và RSS chỉ đuổi kịp khi mọi page đã bị chạm. Khối 2 đẩy load average vượt xa số core trong khi `%Cpu(s)` nằm gần 100% ở phần user: bão hoà, nơi thêm CPU thật sự giúp được. (Dồn toa I/O-bound trông y hệt trên dòng load nhưng để CPU rảnh — đó chính là phân biệt mà playbook xoay quanh.) Khối 3 cho thấy descriptor leo dần về phía một cái trần bạn in ra được; một service bị leak làm đúng như vậy, chỉ chậm hơn.
+## Bốn thuật ngữ cần biết
+
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **File descriptor (fd)** | Số nguyên nhỏ mà kernel cấp cho process ứng với mỗi file, socket hay pipe đang mở. |
+| **`/proc/<pid>/fd`** | Thư mục Linux tạo cho từng process: mỗi fd đang mở là một mục, trỏ tới file thật. |
+| **Soft limit** | Số fd tối đa process được giữ cùng lúc. Lệnh `ulimit -n` in ra con số này. |
+| **`EMFILE` (errno 24)** | Lỗi `open()` trả về khi process đã giữ đủ số fd mà limit cho phép. |
+
+## 1. Đếm fd và hạ trần xuống
+
+Server thật thường có limit từ 1024 trở lên, nên leak phải mất vài giờ mới chạm trần. Ở đây ta hạ limit xuống 20 để lỗi xuất hiện trong chưa tới một giây.
+
+**Code.** Lưu thành file `shop.py`:
+
+```python
+import os, resource, json
+
+def open_fds():
+    return len(os.listdir("/proc/self/fd")) - 1   # minus the fd listdir itself uses
+
+# Lower the soft limit so the incident happens in seconds, not days
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (20, hard))
+print("soft limit:", resource.getrlimit(resource.RLIMIT_NOFILE)[0])
+print("open fds at start:", open_fds())
+
+# 100 small order files, one per order
+os.makedirs("orders", exist_ok=True)
+for i in range(1, 101):
+    with open(f"orders/order-{i:03}.json", "w") as f:
+        json.dump({"id": i, "amount": i * 10.0}, f)
+```
+
+**Output:**
+
+```text
+soft limit: 20
+open fds at start: 3
+```
+
+**Để ý:** process vừa khởi động đã giữ sẵn 3 fd là stdin, stdout và stderr (fd 0, 1, 2). Vậy chỉ còn chỗ cho 17 fd nữa.
+
+## 2. Mỗi đơn leak một fd, tới khi process chết
+
+**Input.** Mỗi đơn hàng mở một file. Handler giữ lại tham chiếu tới file đó, nên kernel không bao giờ lấy lại được fd:
+
+```mermaid
+flowchart LR
+  P["shop.py<br/>limit = 20 fd"] --> A["fd 0, 1, 2<br/>stdin, stdout, stderr"]
+  P --> B["fd 3 … 19<br/>order-001 … order-017<br/>(đọc xong, không đóng)"]
+  P -- "mở order-018.json" --> C["hết fd trống<br/>Errno 24, EMFILE"]
+```
+
+**Code.** Thêm vào cuối `shop.py`:
+
+```python
+# --- step 2: a handler that forgets to close ---
+pending = []                     # e.g. results kept for a retry queue
+
+def handle_leaky(order_id):
+    f = open(f"orders/order-{order_id:03}.json")
+    pending.append(f)            # the file object stays alive, so its fd stays open
+    return json.load(f)["amount"]
+
+try:
+    for i in range(1, 101):
+        handle_leaky(i)
+        if i % 5 == 0:
+            print(f"handled {i:2} orders, open fds: {open_fds()}")
+except OSError as e:
+    print(f"order {i}: {e}")
+```
+
+**Output:**
+
+```text
+soft limit: 20
+open fds at start: 3
+handled  5 orders, open fds: 8
+handled 10 orders, open fds: 13
+handled 15 orders, open fds: 18
+order 18: [Errno 24] Too many open files: 'orders/order-018.json'
+```
+
+**Để ý:** cứ mỗi đơn thì số fd tăng đúng một. Đơn 18 cần fd số 20, trong khi limit 20 chỉ cho dùng fd 0 tới 19.
+
+## 3. Tìm file bị leak từ bên ngoài
+
+Trên production, bạn không thể chèn lệnh print vào trước rồi mới điều tra. Cách làm là mở shell thứ hai và nhìn vào process đang chạy.
+
+**Code.** Thêm mấy dòng này vào cuối `shop.py` để process còn sống sau khi lỗi:
+
+```python
+# --- step 3: stay alive so we can look from outside ---
+import time
+print("pid:", os.getpid(), flush=True)
+time.sleep(30)
+```
+
+Sau đó chạy script ở background và đọc thư mục fd của process:
+
+```bash
+python3 shop.py > shop.log &
+PID=$!
+sleep 1
+ls /proc/$PID/fd | wc -l
+ls -l /proc/$PID/fd | grep -c 'order-'
+ls -lv /proc/$PID/fd | grep -o 'order-.*' | head -3
+```
+
+**Output:**
+
+```text
+20
+17
+order-001.json
+order-002.json
+order-003.json
+```
+
+**Để ý:** 17 trên 20 fd đang trỏ vào các file đơn hàng mà code đã đọc xong từ lâu. Việc xong rồi mà file vẫn mở, đó chính là dấu hiệu của leak.
+
+## 4. Sửa bằng `with`
+
+**Code.** Xoá khối step 2 và step 3, thay bằng đoạn này:
+
+```python
+# --- step 4: the fix, `with` closes the file even if json.load raises ---
+def handle(order_id):
+    with open(f"orders/order-{order_id:03}.json") as f:
+        return json.load(f)["amount"]
+
+total = 0.0
+for i in range(1, 101):
+    total += handle(i)
+    if i % 25 == 0:
+        print(f"handled {i:3} orders, open fds: {open_fds()}")
+print("total amount:", total)
+```
+
+**Output:**
+
+```text
+soft limit: 20
+open fds at start: 3
+handled  25 orders, open fds: 3
+handled  50 orders, open fds: 3
+handled  75 orders, open fds: 3
+handled 100 orders, open fds: 3
+total amount: 50500.0
+```
+
+**Để ý:** vẫn limit 20, số đơn gấp năm lần, mà số fd đứng yên ở 3. Đặt hai lần chạy cạnh nhau:
+
+```mermaid
+xychart-beta
+  title "Số fd đang mở theo số đơn đã xử lý (limit = 20)"
+  x-axis "số đơn đã xử lý" [0, 5, 10, 15, 17]
+  y-axis "số fd đang mở" 0 --> 22
+  line [3, 8, 13, 18, 20]
+  line [3, 3, 3, 3, 3]
+```
+
+Đường trên là handler bị leak: chạm trần 20 ở đơn 17 và chết ở đơn kế tiếp. Đường dưới là handler dùng `with`: nằm yên ở 3 và chạy tiếp tới đơn 100.
+
+## Lỗi hay gặp: nâng limit để chạy đua với leak
+
+Cách sửa nhanh dễ nghĩ ra nhất là tăng limit. Đổi `20` thành `40` ở bước 1 rồi chạy lại bản bị leak:
+
+```text
+handled 30 orders, open fds: 33
+handled 35 orders, open fds: 38
+order 38: [Errno 24] Too many open files: 'orders/order-038.json'
+```
+
+Lỗi chỉ dời từ đơn 18 sang đơn 38, chứ không biến mất. Server bận thật thì cần limit cao hơn. Server bị leak thì phải sửa code.
+
+## Tóm tắt
+
+- Mỗi file hay socket đang mở tốn một fd, và mỗi process có một trần (`ulimit -n`).
+- `ls /proc/<pid>/fd | wc -l` đếm số fd. Con số chỉ tăng mà không giảm là leak.
+- Đóng tài nguyên bằng `with` (Go có `defer`, Java có try-with-resources). Nâng limit chỉ làm lỗi tới muộn hơn.
+
+**Thử ngay:** ở bước 2, xoá dòng `pending.append(f)`. Đoán trước số fd ở đơn 100 rồi mới chạy. Gợi ý: CPython đóng file ngay khi không còn biến nào tham chiếu tới file đó.
 
 ## Tự kiểm tra
 
-1. Một container chết với exit code 137 trong khi host còn 40 GB memory trống. Chuyện gì đã xảy ra, và bạn kiểm trần nào trước?
-2. Load average là 30 trên máy 4 core, nhưng `top` cho thấy CPU gần như rảnh. Chẩn đoán của bạn là gì, và vì sao instance to hơn không giúp được?
-3. Sau mỗi lần deploy, consumer của bạn xử lý lại hàng nghìn message đã xử lý rồi. Cơ chế OS nào giải thích, và sửa thế nào?
+1. Service có limit 1024 fd, mỗi request lỗi leak một fd. Tải là 50 request mỗi giây, 2% bị lỗi. Khoảng bao lâu thì service chết?
+2. `ls /proc/<pid>/fd | wc -l` ra 900, phần lớn là socket chứ không phải file. Đó có phải leak không?
 
 <details><summary>Xem đáp án</summary>
 
-1. OOM killer đã giết nó theo trần memory của *cgroup*, không phải của host. Container là một process với các bức tường cgroup, và những bức tường đó gần hơn cái máy rất nhiều. Kiểm trần memory của container và xu hướng RSS của process trước; `dmesg` xác nhận vụ giết.
-2. Dồn toa I/O-bound: 30 task đó đang chờ disk hoặc network chứ không giành CPU (trên Linux, thời gian chờ I/O không ngắt được vẫn tính vào load average). Thêm CPU là thêm công suất không ai xin — hãy nhìn độ trễ disk, storage backend, hoặc service từ xa.
-3. Process bị SIGKILL trước khi kịp commit offset — hoặc nó không bắt SIGTERM, hoặc graceful shutdown lâu hơn thời gian ân hạn, hoặc signal không tới nơi vì một cái shell đang làm PID 1. Sửa: bắt SIGTERM (ngừng nhận việc mới, làm nốt việc dở, thoát), giữ gọn trong ân hạn, và `exec` process trong entrypoint.
+1. 50 × 2% = 1 fd bị leak mỗi giây, nên khoảng 1021 giây, tức chừng 17 phút sau mỗi lần restart. Restart xong service "khỏe" được đúng 17 phút, bản thân điều đó đã là manh mối.
+2. Chưa chắc. Server bận giữ một socket cho mỗi connection đang sống. Vài phút sau đếm lại, lúc traffic vẫn như cũ. Nếu số fd cứ tăng trong khi traffic đứng yên, có chỗ nào đó không đóng connection.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** các bài sau trong series sẽ nói về OOMKilled và exit code 137, load average so với CPU, SIGTERM và graceful shutdown. Container như một process bị cgroup giới hạn cũng có bài riêng.
 
-- Memory là lời hứa: nhìn RSS, và đọc `dmesg` để lấy giấy chứng tử của OOM killer — exit 137 có hồ sơ giấy tờ.
-- Load average đếm số kẻ *muốn* CPU: CPU bận là bão hoà, CPU rảnh là dồn toa I/O — thuốc ngược nhau.
-- Socket và connection là file descriptor có trần; leak hoá trang thành vấn đề công suất.
-- SIGTERM là lời đề nghị, SIGKILL là sự đã rồi — graceful shutdown là thói quen, và trong container, trần cgroup mới là bức tường thật.
-
-*Tiếp theo — Phần 6: Chuyện gì xảy ra khi bạn gõ một URL.*
+*Tiếp theo — Phần 6: Nhìn tận mắt từng byte của một HTTP request.*

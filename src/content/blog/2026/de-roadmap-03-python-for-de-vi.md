@@ -1,6 +1,6 @@
 ---
-title: 'Python cho Data Engineer: bộ đồ nghề thực chiến'
-description: 'Không phải "học Python" — mà là 6 thói quen khiến code pipeline đáng tin: environment có khoá version, script chạy lại an toàn, type ở biên giới, và nấc thang pandas → Arrow.'
+title: 'Python cho Data Engineer: job hằng ngày chạy lại bao nhiêu lần cũng được'
+description: 'Biến một script dùng một lần, cứ chạy là nhân đôi output, thành job CLI nhận --run-date, mỗi lần chỉ ghi một partition và chạy lại bao nhiêu lần file vẫn y như cũ. Chỉ dùng Python stdlib, có output thật ở từng bước.'
 date: 2026-07-29
 category: Data
 tags: [de-roadmap, python, data-engineer]
@@ -10,161 +10,214 @@ series: de-roadmap
 part: 3
 ---
 
-![Nấc thang leo hạng: mỗi bước là một cú tốt nghiệp có chủ đích, không phải mặc định](images/s02-p03-concept1.png)
+Script pipeline nào rồi cũng bị chạy lại: scheduler retry, backfill, hoặc ai đó bấm hai lần. Bài này biến một script mong manh thành job nhận `--run-date` và chỉ ghi đúng một partition. Chạy bao nhiêu lần, file vẫn như nhau. Yêu cầu: biết Python cơ bản và dùng được terminal.
 
-Bạn đã biết Python — ít nhất là cú pháp. Phần này nói về khoảng cách giữa "em viết được script" và "script của em chạy đêm suốt một năm mà không ai phải nghĩ về nó." Python của data engineering là một *phương ngữ*: ít abstraction khôn khéo hơn, nhiều sự đa nghi hơn về chuyện chạy lại, environment, và các biên giới nơi dữ liệu đi vào.
+## Bạn sẽ dựng được gì
 
-## Bạn sẽ học được gì
+Cuối bài là một lần backfill hai ngày, sửa số tiền sai của một đơn trong source, rồi backfill lại. Số file và số dòng giữ nguyên. Chỉ có giá trị bị sửa là thay đổi.
 
-- Dựng environment có khoá version, tái lập được, để scheduler dựng lại chính xác.
-- Viết job đậu bài test chạy-hai-lần (idempotency) và lộ ra CLI tử tế với log + exit code.
-- Đặt type ở biên giới nơi dữ liệu đi vào, để phần ruột pipeline tin được input.
-- Leo thang pandas → Arrow → DuckDB → Spark có chủ đích, và viết hai loại test trả được tiền thuê nhà.
+```text
+run_date=2026-03-01: wrote 3 rows to out/order_date=2026-03-01/part.csv
+run_date=2026-03-02: wrote 2 rows to out/order_date=2026-03-02/part.csv
+ 4 out/order_date=2026-03-01/part.csv
+ 3 out/order_date=2026-03-02/part.csv
+ 7 total
+```
 
-**Cần biết trước:** Phần 2 (pipeline là gì, vì sao có chạy lại). Python cơ bản — function, dict, chạy script.
+## Năm thuật ngữ cần biết
 
-## 1. Environment có khoá version, không thì coi như chưa xảy ra
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **Run date** | Ngày dữ liệu mà một lần chạy chịu trách nhiệm. Đây là tham số, không phải đồng hồ hôm nay. |
+| **Partition** | Mỗi run date một thư mục, ví dụ `out/order_date=2026-03-01/`. |
+| **Idempotent job** | Chạy hai lần với cùng input thì output y như chạy một lần. |
+| **Atomic write** | Ghi ra file tạm rồi đổi tên một phát. Người đọc không bao giờ thấy file dở dang. |
+| **Backfill** | Chạy lại job cho các ngày trong quá khứ, thường bằng một vòng lặp. |
 
-Sự cố pipeline cổ xưa nhất trong sách: chạy trên laptop, chết trên scheduler, vì hai cái máy resolve "pandas" ra hai version khác nhau. Thuốc chữa thuần cơ học:
+## 1. Bản mong manh: chạy lần nào file phình lần đó
+
+**Input.** File `orders.csv` có năm đơn hàng trong hai ngày:
+
+| order_id | order_date | amount |
+|---|---|---|
+| 1 | 2026-03-01 | 10.0 |
+| 2 | 2026-03-01 | 20.0 |
+| 3 | 2026-03-01 | 30.0 |
+| 4 | 2026-03-02 | 40.0 |
+| 5 | 2026-03-02 | 15.0 |
+
+**Code.** Script đầu tay thường trông như thế này. Lưu thành `job_v0.py`:
+
+```python
+import csv, os
+from datetime import date
+
+today = date.today().isoformat()          # the run date is "discovered"
+os.makedirs("out", exist_ok=True)
+with open("orders.csv", newline="") as src, open("out/sales.csv", "a", newline="") as dst:
+    rows = list(csv.DictReader(src))
+    w = csv.writer(dst)
+    for r in rows:
+        w.writerow([today, r["order_id"], r["amount"]])
+print(f"{today}: appended {len(rows)} rows")
+```
+
+Chạy hai lần liền, giống như scheduler retry:
 
 ```bash
-uv init my-pipeline && cd my-pipeline
-uv add pandas pyarrow
-# → pyproject.toml (thứ bạn muốn) + uv.lock (chính xác thứ mọi người nhận)
-uv run python pipeline.py
+python3 job_v0.py; python3 job_v0.py; wc -l out/sales.csv
 ```
 
-Tool không quan trọng bằng bản hợp đồng (uv là mặc định nhanh của thời nay; nghi thức venv+pip vẫn ổn): **dependency khai báo trong file, version bị khoá, environment dựng lại từ lockfile — không bao giờ "pip install vào bất kỳ thứ gì đang có sẵn."** Scheduler và laptop của bạn phải dựng ra cùng một thế giới từ cùng một file, không thì bí ẩn "trên máy em chạy bình thường" của Phần 2 (CS Foundations) thành ngày thứ Ba của bạn.
+**Output:**
 
-## 2. Idempotency: bài test chạy-hai-lần
-
-Ta đã tụng từ này từ Phần 1; đây là nghĩa của nó trong Python. Hỏi mọi job: **nếu nó chạy hai lần, chuyện gì xảy ra?** Pipeline *chắc chắn sẽ* chạy lại — retry, backfill, một con người bồn chồn lúc 2 giờ sáng.
-
-```python
-# Append: hai lần chạy = số dòng nhân đôi. TRƯỢT bài test.
-df.to_sql("daily_sales", conn, if_exists="append")
-
-# Ghi đè đúng partition mà lượt chạy này sở hữu: hai lần = cùng kết quả. ĐẬU.
-(pq.write_to_dataset(table, "sales", partition_cols=["day"],
-                     existing_data_behavior="delete_matching"))
+```text
+2026-12-26: appended 5 rows
+2026-12-26: appended 5 rows
+10 out/sales.csv
 ```
 
-Pattern tổng quát: **mỗi lượt chạy sở hữu một lát cắt rõ ràng** (thường là partition theo ngày), ghi nguyên tử (ghi temp → swap), và mọi thứ suy ra từ tham số — không có `datetime.now()` chôn trong logic transform (lượt chạy "của hôm nay" mà rerun vào ngày mai phải cho ra *đúng* output cũ; ngày chạy là tham số, không phải thứ tự khám phá).
+**Để ý:** 5 đơn hàng thành 10 dòng. Script còn đóng dấu ngày `2026-12-26`, tức ngày chạy. Muốn làm lại ngày 1/3 cũng không được.
 
-## 3. CLI có tham số, không phải hằng số sửa tay
+## 2. Mỗi lần chạy sở hữu một partition
 
-Scheduler cần gọi script của bạn; một con người cần backfill hôm thứ Ba. Cả hai dùng chung một giao diện:
+Hai thay đổi giải quyết cả hai vấn đề. Ngày lấy từ dòng lệnh. Job **ghi đè** partition của chính job thay vì nối thêm vào cuối.
+
+```mermaid
+flowchart LR
+  A["orders.csv<br/>5 dòng"] -- "--run-date 2026-03-01<br/>3 dòng" --> B["out/order_date=2026-03-01/<br/>part.csv"]
+  A -- "--run-date 2026-03-02<br/>2 dòng" --> C["out/order_date=2026-03-02/<br/>part.csv"]
+```
+
+**Code.** Lưu thành `job.py`:
 
 ```python
-import argparse, sys, logging
+import argparse, csv, os, sys
+from datetime import date
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--run-date", required=True)   # lát cắt lượt chạy này sở hữu
-    p.add_argument("--source", default="orders")
-    args = p.parse_args()
-    logging.basicConfig(level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s")
-    ...
-    return 0                                      # khác 0 = scheduler retry
+    p.add_argument("--run-date", required=True, type=date.fromisoformat)
+    day = p.parse_args().run_date.isoformat()
+
+    with open("orders.csv", newline="") as f:
+        rows = [r for r in csv.DictReader(f) if r["order_date"] == day]
+
+    part = f"out/order_date={day}"            # the slice this run owns
+    os.makedirs(part, exist_ok=True)
+    tmp = f"{part}/part.csv.tmp"
+    with open(tmp, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["order_id", "amount"])
+        w.writeheader()
+        for r in rows:
+            w.writerow({"order_id": r["order_id"], "amount": r["amount"]})
+    os.replace(tmp, f"{part}/part.csv")       # swap in one step
+    print(f"run_date={day}: wrote {len(rows)} rows to {part}/part.csv")
+    return 0
 
 if __name__ == "__main__":
     sys.exit(main())
 ```
 
-Nhỏ, nhàm chán, và mã hoá cùng lúc ba bản hợp đồng: tham số thay cho hằng số sửa tay, log thay cho print (phiên bản 2-giờ-sáng của bạn cần timestamp), và **exit code thay cho thất bại im lặng** — pipeline nuốt exception rồi exit 0 là đang nói dối orchestrator của nó, và Phần 8 (Airflow) sẽ tin lời nói dối đó.
-
-## 4. Type ở biên giới
-
-Không cần type-theory thâm sâu; cần **biên giới có chú thích**. Dữ liệu đi vào code của bạn từ CSV, API, và bảng của người khác — biên giới là nơi những lời nói dối chui vào:
-
-```python
-from dataclasses import dataclass
-
-@dataclass
-class OrderRow:
-    order_id: str
-    amount_cents: int      # không phải float — tính tiền, SQL Mastery P7 gật đầu
-    country: str
-
-def parse_row(raw: dict) -> OrderRow:
-    return OrderRow(order_id=str(raw["order_id"]),
-                    amount_cents=int(raw["amount_cents"]),
-                    country=raw.get("country", "unknown"))
-```
-
-Parse một lần ở rìa thành hình dạng có type; mọi thứ hạ nguồn tin tưởng nó. Đây là bản song sinh mức-code của schema-on-write (S07-P03), và `mypy` trong CI biến chú thích từ tài liệu thành dây bẫy. Cần validate nặng đô hơn thì họ pydantic/pandera công nghiệp hoá đúng ý tưởng này — bắt đầu bằng dataclass, leo thang khi biên giới trở nên thù địch.
-
-## 5. Nấc thang pandas → Arrow → engine
-
-pandas là xe chạy hằng ngày; phải biết sàn nhà nó cót két ở đâu:
-
-- **Memory:** một DataFrame muốn ~5–10× kích thước file CSV của nó trong RAM. File 5 GB trên node scheduler 16 GB đã là một sự cố.
-- **Type:** upcast im lặng `int` → `float` khi NaN xuất hiện, cột `object` giấu type trộn lẫn — type ở biên giới (mục 4) là tấm khiên của bạn.
-
-Nấc thang leo hạng hiện đại, theo thứ tự: **pandas** (vừa RAM, khám phá) → **pyarrow / Parquet** (trao đổi columnar — đây là lý do mọi file trong S07 đều là Parquet) → **engine đơn-node** (DuckDB query thẳng Parquet, thường thay được nguyên một cuộc họp "chúng ta cần Spark" — luận đề S07-P08) → **Spark** chỉ khi dữ liệu thật sự vượt một máy (Phần 7 phía trước). Mỗi nấc là một cú tốt nghiệp có chủ đích, không phải mặc định.
-
-```python
-import duckdb
-# SQL trên Parquet, không cluster, chịu được lớn-hơn-RAM:
-duckdb.sql("SELECT country, SUM(amount_cents) FROM 'sales/*.parquet' GROUP BY 1")
-```
-
-## 6. Test trả được tiền thuê nhà
-
-Bỏ qua kịch coverage. Hai loại test nuôi sống pipeline: **logic transform trên fixture tí hon** (5 dòng, đáp án tính tay được) và **các ca input xấu xí** bạn từng bị đốt (file rỗng, key trùng, cái timezone từng dịch):
-
-```python
-def test_daily_totals_dedupes():
-    rows = [order(id="a", amount=100), order(id="a", amount=100)]  # trùng
-    assert daily_totals(rows)["total_cents"] == 100
-```
-
-Mỗi sự cố production nên để lại một fixture — đó là cách bộ test của pipeline mọc răng thay vì mọc mỡ. (Kiểm tra chất lượng trên dữ liệu *thật* là một tầng khác — dbt test, lãnh thổ của Phần 12.)
-
-## Thực hành (25 phút — chỉ cần laptop)
-
-Dựng một pipeline tí hon đậu bài test của mọi thói quen:
+Chạy cùng một ngày hai lần, rồi xem trên đĩa có gì:
 
 ```bash
-# 1. Environment có khoá
-uv init rerun-lab && cd rerun-lab && uv add duckdb
-
-# 2. Viết pipeline.py: CLI nhận --run-date, ghi ra
-#    out/sales-<run-date>.parquet từ một list dict nhỏ hardcode
-#    (parse từng dict qua dataclass trước — thói quen 4).
-#    Dùng DuckDB: duckdb.sql("SELECT ...").write_parquet(...)
-
-# 3. Bài test chạy-lại — mục đích của lab:
-uv run python pipeline.py --run-date 2026-08-01
-uv run python pipeline.py --run-date 2026-08-01     # chạy LẦN NỮA
-python -c "import duckdb; print(duckdb.sql(\"SELECT count(*) FROM 'out/*.parquet'\"))"
-
-# 4. Bài test pipeline-nói-dối: cho parse raise khi gặp dòng xấu rồi kiểm
-uv run python pipeline.py --run-date bad-input; echo "exit=$?"
+python3 job.py --run-date 2026-03-01
+python3 job.py --run-date 2026-03-01
+find out -type f | sort
+cat out/order_date=2026-03-01/part.csv
 ```
 
-Kết quả mong đợi: count ở bước 3 y hệt sau lần chạy thứ hai — cùng lát cắt, cùng output, idempotent. Bước 4 in exit code khác 0 — script của bạn nói thật với orchestrator tương lai. Trượt bài nào là bạn vừa tìm ra đúng con bug mà bài này sinh ra để chặn.
+**Output:**
+
+```text
+run_date=2026-03-01: wrote 3 rows to out/order_date=2026-03-01/part.csv
+run_date=2026-03-01: wrote 3 rows to out/order_date=2026-03-01/part.csv
+out/order_date=2026-03-01/part.csv
+order_id,amount
+1,10.0
+2,20.0
+3,30.0
+```
+
+**Để ý:** lần chạy thứ hai ghi lại đúng 3 dòng vào đúng file cũ. Trên đĩa chỉ có một file, không sót file `.tmp` nào, vì `os.replace` đã đổi tên file tạm vào chỗ.
+
+## 3. Backfill, sửa source, backfill lại
+
+**Input.** Đầu tiên backfill cả hai ngày. Sau đó shop sửa đơn số 2 từ `20.0` thành `25.0` trong `orders.csv`, rồi chạy lại đúng vòng lặp đó.
+
+**Code.**
+
+```bash
+for d in 2026-03-01 2026-03-02; do python3 job.py --run-date $d; done
+wc -l out/*/part.csv
+sed -i 's/^2,2026-03-01,20.0/2,2026-03-01,25.0/' orders.csv
+for d in 2026-03-01 2026-03-02; do python3 job.py --run-date $d; done
+wc -l out/*/part.csv
+cat out/order_date=2026-03-01/part.csv
+```
+
+**Output** (vòng lặp đầu được cắt bớt vì in ra y hệt):
+
+```text
+…
+run_date=2026-03-01: wrote 3 rows to out/order_date=2026-03-01/part.csv
+run_date=2026-03-02: wrote 2 rows to out/order_date=2026-03-02/part.csv
+ 4 out/order_date=2026-03-01/part.csv
+ 3 out/order_date=2026-03-02/part.csv
+ 7 total
+order_id,amount
+1,10.0
+2,25.0
+3,30.0
+```
+
+**Để ý:** trước và sau đều là 7 dòng (5 dòng dữ liệu cộng 2 dòng header). Lần chạy lại lấy được `25.0` mà không thêm dòng nào. Vậy sửa dữ liệu sai chỉ là "chạy lại ngày đó".
+
+## Lỗi hay gặp: ghi thẳng vào file thật
+
+Bỏ qua file tạm thì một lần crash giữa chừng sẽ để lại partition trông vẫn bình thường nhưng thiếu dòng.
+
+```python
+import csv
+
+path = "out/order_date=2026-03-01/part.csv"
+with open(path, "w", newline="") as f:       # BUG: writes the real file in place
+    w = csv.writer(f)
+    w.writerow(["order_id", "amount"])
+    w.writerow(["1", "10.0"])
+    raise MemoryError("killed halfway")      # the node runs out of memory
+```
+
+**Output** (dòng cuối của traceback, rồi tới nội dung file trên đĩa):
+
+```text
+MemoryError: killed halfway
+order_id,amount
+1,10.0
+```
+
+**Cách sửa:** ghi ra `part.csv.tmp` rồi `os.replace`, như `job.py` đang làm. Khi đó crash không đụng tới file cũ. Chạy lại `--run-date 2026-03-01` là đủ 3 dòng trở lại.
+
+## Tóm tắt
+
+- Run date là tham số truyền vào. Đừng đọc nó từ đồng hồ bên trong job.
+- Mỗi lần chạy ghi đè đúng partition được giao. Kiểu nối thêm (append) chính là thứ làm hỏng việc chạy lại.
+- Ghi ra file tạm rồi đổi tên, để crash không bao giờ để lại nửa partition.
+
+**Thử ngay:** sửa `job.py` để mở thẳng `part.csv` với mode `"a"`, bỏ `os.replace`. Đoán tổng `wc -l` sau khi chạy vòng lặp ở bước 3 hai lần, rồi chạy để kiểm tra.
 
 ## Tự kiểm tra
 
-1. Job chạy tốt local nhưng crash trên scheduler với `AttributeError` bên trong pandas. Nghi phạm đầu tiên là gì, thói quen nào chặn được?
-2. Vì sao ngày chạy phải là tham số CLI thay vì `datetime.now()` trong transform?
-3. Phân tích CSV 4 GB đang đụng trần memory trên máy 16 GB. Nấc tiếp theo trên thang leo hạng là gì — và điều gì mới biện minh cho việc nhảy sang Spark?
+1. Scheduler gọi `python3 job.py --run-date 2026-03-32`. Chuyện gì xảy ra, và vì sao scheduler cần biết?
+2. Đơn số 6 của ngày `2026-03-01` tới trễ, vào ngày 5/3. Cần chạy lệnh gì?
 
 <details><summary>Xem đáp án</summary>
 
-1. Trôi version: scheduler resolve ra pandas version khác laptop. Lockfile commit vào repo + dựng lại environment từ nó (thói quen 1) khiến hai máy giống hệt nhau.
-2. Vì chạy lại là chuyện thường: backfill job "của hôm nay" vào ngày mai phải cho cùng output. Với `datetime.now()`, cùng một lệnh cho kết quả khác nhau mỗi ngày — lượt chạy không còn sở hữu lát cắt rõ ràng, idempotency vỡ.
-3. Chuyển sang Parquet và query bằng DuckDB — đọc columnar + chạy được lớn-hơn-RAM thường khép hồ sơ ngay trên một máy. Spark chỉ xứng đáng khi dữ liệu thật sự vượt năng lực một máy, không phải vì kích thước file nghe oách.
+1. `argparse` từ chối ngày này: `invalid fromisoformat value: '2026-03-32'`, và process thoát với exit code `2`. Exit code khác 0 là tín hiệu để scheduler đánh dấu lần chạy thất bại rồi retry hoặc báo động.
+2. `python3 job.py --run-date 2026-03-01`. Partition đó được dựng lại với 4 dòng, ngày 2/3 không bị đụng tới.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** các bài sau của series sẽ nói về khoá version environment bằng lockfile và parse có type ở biên input. Test trên dữ liệu fixture nhỏ và lộ trình pandas → Arrow → DuckDB → Spark cũng có bài riêng.
 
-- Khoá environment; scheduler và laptop phải dựng cùng một thế giới từ cùng một file.
-- Idempotency là bài test chạy được: hai lần = cùng kết quả; mỗi lượt chạy sở hữu lát cắt của nó và nhận ngày qua tham số.
-- Script là CLI có log và exit code — giả vờ thành công im lặng là cách orchestrator bị lừa.
-- Type ở biên giới rồi tin phần ruột; leo thang pandas → Arrow → DuckDB → Spark có chủ đích, không theo mốt.
-
-*Tiếp theo — Phần 4: Data modeling: OLTP vs OLAP, star schema.*
+*Tiếp theo — Phần 4: Data modeling: biến sáu bảng của app thành một star schema.*

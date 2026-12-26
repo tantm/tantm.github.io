@@ -1,6 +1,6 @@
 ---
-title: 'The Data Engineer Roadmap: Junior to Senior'
-description: 'What a Data Engineer actually does, how the role differs from DA/DS/MLE, and a four-stage path from your first SQL query to designing platforms.'
+title: 'The Data Engineer Roadmap: Your First Pipeline, from Messy CSV to One Answer'
+description: 'Lesson one of the series: load a 6-row messy CSV into SQLite, clean it, and answer "revenue by country" in about 35 lines of Python. Then see which part of the roadmap deepens each step.'
 date: 2026-07-27
 category: Data
 tags: [de-roadmap, data-engineer, career]
@@ -11,125 +11,209 @@ part: 1
 cover: images/de-roadmap.png
 ---
 
-Every company is now a data company — and someone has to build the pipes. That someone is the Data Engineer: the person who turns scattered, messy, late-arriving data into something the rest of the company can trust and use.
+A Data Engineer turns messy files into tables people can trust. In this first lesson you build the smallest real pipeline: raw CSV in, clean table, one business answer out. Then you see which part of the series grows each step. You need Python 3 and basic SQL.
 
-This series is a practical roadmap for that career: fourteen parts, four stages, from your first serious SQL query to thinking like the engineer who designs the whole platform.
+## What you will build
 
-![The Data Engineer Roadmap: Junior to Senior](images/de-roadmap.png)
+A shop exports 6 order rows. One row is a duplicate, one has no amount, and one country is typed `vn `. Your pipeline prints the correct revenue per country:
 
-## What you'll learn
+```text
+revenue by country:
+   ('SG', 2, 65.0)
+   ('VN', 2, 80.0)
+```
 
-- Explain what a Data Engineer does, and how the role differs from DA, DS, and MLE.
-- Name the four stages from junior to senior and what each stage adds.
-- Self-assess your current stage with the skills-by-level table.
-- Know the reading order and how to practice alongside it.
-
-**Prerequisites:** comfortable with basic programming. If fundamentals feel shaky, do CS Foundations first.
-
-## 1. What does a Data Engineer actually do?
-
-The one-line version: **a Data Engineer builds and operates the systems that move, shape, and serve data reliably.**
-
-A more honest version is a day that looks like this: a source system changed a column without telling anyone, last night's pipeline loaded half the data twice, an analyst needs a new table by Friday, and the cloud bill just spiked. The job is equal parts software engineering, plumbing, and detective work.
-
-It helps to see the role next to its neighbors:
-
-| Role | Core question | Typical output |
-|---|---|---|
-| **Data Engineer** | "How does data get from A to B, correctly and on time?" | Pipelines, tables, platforms |
-| Data Analyst | "What happened, and why?" | Dashboards, reports, insights |
-| Data Scientist | "What will happen? What should we do?" | Models, experiments |
-| ML Engineer | "How does this model run in production?" | Serving systems, ML pipelines |
-
-The boundaries blur at every company, but the center of gravity is clear: analysts and scientists **consume** the data platform; the data engineer **builds** it. When the platform is good, everyone else moves faster — which is exactly why the role is in demand.
-
-## 2. The four stages
+Every pipeline in this series has the same three stages:
 
 ```mermaid
 flowchart LR
-    A["Stage A<br/>Foundations<br/><i>SQL · Python · Modeling</i>"] --> B["Stage B<br/>Core Batch<br/><i>Warehouse · ETL/ELT · Spark · Airflow</i>"]
-    B --> C["Stage C<br/>Scale & Streaming<br/><i>Lakehouse · Kafka · Flink · Quality</i>"]
-    C --> D["Stage D<br/>Senior Craft<br/><i>Platform design · Governance · Cost</i>"]
+  A["orders.csv<br/>6 rows, all text<br/>1002 twice, 1004 no amount"] -- "csv.DictReader<br/>→ 6 rows, unchanged" --> B["raw_orders<br/>6 rows"]
+  B -- "DISTINCT, TRIM, CAST<br/>drop blank amount" --> C["clean_orders<br/>4 rows"]
+  C -- "GROUP BY country" --> D["answer<br/>SG 65.0, VN 80.0"]
 ```
 
-### Stage A — Foundations (Parts 2–4)
+## Four words you need
 
-Three skills you will use every day for the rest of the career:
+| Term | Meaning in one line |
+|---|---|
+| **Pipeline** | Code that moves data from a source to a place where people use it, the same way every run. |
+| **Raw layer** | An exact copy of the source, kept so you can rebuild everything later. |
+| **Clean layer** | One row per real thing, with proper types and spelling. |
+| **Re-runnable** | Running the pipeline twice gives the same result as running it once. |
 
-- **SQL beyond SELECT** — joins that don't surprise you, window functions, CTEs. SQL is not a stepping stone; seniors write *more* SQL than juniors, just better.
-- **Python as a working toolkit** — scripts that can be re-run safely, environments that don't rot, code a teammate can read.
-- **Data modeling** — the difference between a schema built for an app (OLTP) and one built for analytics (OLAP), and why star schemas refuse to die.
+## 1. Land the raw file untouched
 
-You can get a junior DE job on Stage A alone. Everything after makes you valuable.
+**Input.** Save this as `orders.csv`. Order 1002 was exported twice. Order 1004 has no amount.
 
-### Stage B — Core batch (Parts 5–8)
+```text
+order_id,country,amount,ordered_at
+1001,VN,50.00,2026-03-01
+1002,vn ,30.00,2026-03-01
+1002,vn ,30.00,2026-03-01
+1003,SG,25.00,2026-03-02
+1004,VN,,2026-03-02
+1005,SG,40.00,2026-03-02
+```
 
-The bread and butter of the job: build a **warehouse** with clean layers, write **ETL/ELT pipelines** that are idempotent (safe to re-run — this word will follow you everywhere), scale them with **Spark** when a single machine stops being enough, and orchestrate everything with **Airflow** so it runs at 3 a.m. without you.
+**Code.** Save this as `pipeline.py`. It copies every row into SQLite as text, with no fixes.
 
-Most working data engineers spend most of their time here. Doing Stage B *well* — pipelines that don't silently lose data, backfills that don't take a weekend — is what separates solid mid-level engineers from juniors.
+```python
+import csv, sqlite3
 
-### Stage C — Scale & streaming (Parts 9–12)
+db = sqlite3.connect("shop.db")
+db.executescript("""
+DROP TABLE IF EXISTS raw_orders;
+CREATE TABLE raw_orders (order_id TEXT, country TEXT, amount TEXT, ordered_at TEXT);
+""")
 
-The world stops being one nightly batch job:
+with open("orders.csv", newline="") as f:
+    rows = [tuple(r.values()) for r in csv.DictReader(f)]
+db.executemany("INSERT INTO raw_orders VALUES (?, ?, ?, ?)", rows)
+db.commit()
 
-- **Lakehouse** table formats (Parquet, Iceberg, Delta) — warehouse guarantees on data-lake economics.
-- **Kafka** — the log that decouples producers from consumers.
-- **Stream processing** (Flink and friends) — windows, watermarks, and the honest cost of "real-time".
-- **Data quality** — tests and contracts for data, because at scale you can't eyeball it anymore.
+def show(sql):
+    for row in db.execute(sql):
+        print("  ", row)
 
-Stage C is also where you learn the most valuable senior sentence in data engineering: *"Do we actually need streaming for this?"* (Surprisingly often: no.)
+print("raw_orders:", len(rows), "rows")
+show("SELECT * FROM raw_orders")
+```
 
-### Stage D — Senior craft (Parts 13–14)
+**Output:**
 
-The tools fade into the background and the questions change: How should the whole platform fit together? Who can access what, and how do we know the lineage of a number on the CEO's dashboard? Why is the bill growing faster than the data? How do I level up the two juniors on my team?
+```text
+raw_orders: 6 rows
+   ('1001', 'VN', '50.00', '2026-03-01')
+   ('1002', 'vn ', '30.00', '2026-03-01')
+   ('1002', 'vn ', '30.00', '2026-03-01')
+   ('1003', 'SG', '25.00', '2026-03-02')
+   ('1004', 'VN', '', '2026-03-02')
+   ('1005', 'SG', '40.00', '2026-03-02')
+```
 
-Seniority in this field is not knowing more tools — it is **owning outcomes**: trustworthy data, predictable costs, a team that ships.
+**Notice:** the duplicate and the trailing space in `'vn '` are still there. The raw layer keeps the evidence. Part 5 turns this into a proper bronze layer.
 
-![The four stages of the data engineer career, as a staircase](images/s02-p01-concept1.png)
+## 2. Build the clean table
 
-## 3. Skills by level, honestly
+**Code.** Add this to the end of `pipeline.py`:
 
-| | Junior | Mid | Senior |
-|---|---|---|---|
-| Scope | A task in a pipeline | A pipeline end-to-end | The platform & the trade-offs |
-| SQL/Python | Writes working code | Writes maintainable code | Sets the standard others copy |
-| When things break | Escalates | Debugs their area | Designed it so the blast radius is small |
-| Technology choices | Uses what's there | Recommends within the stack | Decides, and says "no" often |
+```python
+db.executescript("""
+DROP TABLE IF EXISTS clean_orders;
+CREATE TABLE clean_orders AS
+SELECT DISTINCT
+  CAST(order_id AS INTEGER)     AS order_id,
+  UPPER(TRIM(country))          AS country,
+  CAST(amount AS REAL)          AS amount,
+  ordered_at
+FROM raw_orders
+WHERE amount <> '';
+""")
+print("clean_orders:", db.execute("SELECT count(*) FROM clean_orders").fetchone()[0], "rows")
+show("SELECT * FROM clean_orders ORDER BY order_id")
+```
 
-## 4. How to use this series
+**Output:**
 
-- **In order, one part at a time.** The stages build on each other deliberately.
-- **Build as you read.** Every part has hands-on elements — a roadmap you only read is a travel brochure.
-- **Don't tool-hop.** One warehouse, one orchestrator, one streaming platform — learned deeply — beats a résumé of ten logos.
+```text
+clean_orders: 4 rows
+   (1001, 'VN', 50.0, '2026-03-01')
+   (1002, 'VN', 30.0, '2026-03-01')
+   (1003, 'SG', 25.0, '2026-03-02')
+   (1005, 'SG', 40.0, '2026-03-02')
+```
 
-## Practice (10 minutes)
+**Notice:** 6 rows became 4. `DISTINCT` removed the copy of 1002, and the `WHERE` dropped 1004. In real work you would log that dropped row instead of losing it. That is the topic of Part 12.
 
-Locate yourself on the map before starting:
+## 3. Answer the question, then run it again
 
-1. Using the skills-by-level table, give yourself one honest level per row. Mixed levels are normal.
-2. Write one sentence: "My weakest row is ___, so I will read Stage ___ most carefully."
-3. Pick your practice dataset now — one real, slightly messy dataset (your company's, or any public one). Every hands-on part of this series will reuse it. Deciding once removes the biggest excuse for skipping practice.
+**Code.** Add the last three lines:
+
+```python
+print("revenue by country:")
+show("""SELECT country, count(*) AS orders, sum(amount) AS revenue
+        FROM clean_orders GROUP BY country ORDER BY country""")
+```
+
+**Output** of a second `python3 pipeline.py`, sample rows trimmed:
+
+```text
+raw_orders: 6 rows
+clean_orders: 4 rows
+revenue by country:
+   ('SG', 2, 65.0)
+   ('VN', 2, 80.0)
+```
+
+**Notice:** the second run still says 6 raw rows, not 12. Each table is dropped and rebuilt, so a retry cannot double anything. Parts 3 and 6 make this hold for a job that runs every night.
+
+## Common mistake: answering from the raw table
+
+The quick way skips the clean layer:
+
+```python
+for row in db.execute("""SELECT country, count(*), sum(amount)
+        FROM raw_orders GROUP BY country ORDER BY country"""):
+    print("  ", row)
+```
+
+**Output:**
+
+```text
+   ('SG', 2, 65.0)
+   ('VN', 2, 50.0)
+   ('vn ', 2, 60.0)
+```
+
+Vietnam splits into two groups, order 1002 counts twice, and the empty 1004 counts as an order. **Fix:** reports read the clean table only.
+
+## The map: where each step goes next
+
+The rest of the series takes this 35-line script and grows one stage at a time.
+
+```mermaid
+flowchart LR
+  A["Stage A, Parts 2–4<br/>query 6 rows well<br/>top customer per country"] --> B["Stage B, Parts 5–8<br/>same job every night<br/>only changed rows move"]
+  B --> C["Stage C, Parts 9–12<br/>millions of rows, events per second<br/>tests catch order 1004"]
+  C --> D["Stage D, Parts 13–14<br/>who owns clean_orders<br/>what it costs"]
+```
+
+| Part | Title | You will be able to |
+|---|---|---|
+| 2 | SQL for Data Engineers: Find the Top Customer in Each Country | rank rows inside groups with JOIN, CTE and a window function |
+| 3 | Python for Data Engineers: a Daily Job You Can Safely Re-run | run a job per date, as often as you like, with the same files |
+| 4 | Data Modeling: Turn Six App Tables into a Star Schema | cut a revenue query from 5 joins to 2 |
+| 5 | Bronze, Silver, Gold: Build a Three-Layer Warehouse in SQLite | delete the clean layers and rebuild them from raw |
+| 6 | ETL vs ELT: Copy Only What Changed, Every Night | load only new and edited rows, safe to re-run |
+| 7 | Apache Spark: When Pandas Isn't Enough | process data too big for one machine |
+| 8 | Orchestration with Airflow: DAGs Done Right | schedule and retry jobs without you awake |
+| 9 | Data Lake & Lakehouse: Parquet, Iceberg, Delta | store tables as files with warehouse guarantees |
+| 10 | Streaming Foundations with Kafka | move events as they happen |
+| 11 | Stream Processing: Flink & Friends | compute over windows of live events |
+| 12 | Data Quality & Testing: Trust Your Pipelines | stop bad rows before reports see them |
+| 13 | Governance, Catalog & Infra for Data Teams | know who can read a table and where it came from |
+| 14 | Thinking Like a Senior Data Engineer | choose trade-offs on cost, risk and team time |
+
+## Recap
+
+- A pipeline has three stages: land raw, clean, answer.
+- Keep the raw copy untouched. Reports read only the clean table.
+- Drop-and-rebuild makes this small pipeline safe to re-run.
+
+**Try it:** add the row `1006,sg,15.00,2026-03-02` to the CSV. Predict the answer for SG before you run it.
 
 ## Check yourself
 
-1. An analyst asks "why is revenue down?" and a data engineer asks a different question about the same table. What is the DE's question?
-2. What does "idempotent" mean, and why does the word matter so much in this career?
-3. Which stage teaches you to ask "do we actually need streaming for this?" — and why is that a senior question?
+1. Why does step 1 store `amount` as `TEXT` instead of `REAL`?
+2. The source sends 1002 again next week with amount `35.00`. What does `DISTINCT` do with it?
 
 <details><summary>See answers</summary>
 
-1. "How did this data get here, is it complete, and did it arrive on time?" — the DE owns the movement and trustworthiness of the data, not the business interpretation.
-2. Safe to re-run: running a pipeline twice produces the same result as once. Pipelines fail and retry constantly, so without idempotency every retry risks duplicating or corrupting data.
-3. Stage C. Streaming costs far more to operate than batch; knowing when the business genuinely needs seconds-level freshness — and when a nightly batch is enough — is a judgment call about outcomes, not tools.
+1. So the raw layer is an exact copy. A blank or a value like `'30 USD'` lands as is, and the clean step decides what to do with it.
+2. It keeps both rows, because they differ in `amount`. Order 1002 is then counted twice. Keeping only the latest row per `order_id` is what Part 5 teaches.
 
 </details>
 
-## Key takeaways
+**Read more:** how the role differs from analyst and data scientist, and a skills-by-level table, will get their own career post later in the series.
 
-- A Data Engineer builds and operates the systems that move, shape, and serve data — the platform everyone else stands on.
-- The path from junior to senior has four stages: foundations, core batch, scale & streaming, senior craft.
-- Seniority is not tool count; it is owning outcomes and making the trade-offs visible.
-
-**Related paths:** shaky on fundamentals? Start with [CS Foundations](/series/cs-foundations). Working on AWS? [AWS from Zero to Advanced](/series/aws-zero-to-advanced) pairs naturally with this series.
-
-*Next up — Part 2: SQL for Data Engineers: Beyond SELECT.*
+*Next up — Part 2: SQL for Data Engineers: Find the Top Customer in Each Country.*

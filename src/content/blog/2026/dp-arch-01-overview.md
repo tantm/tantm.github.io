@@ -1,6 +1,6 @@
 ---
 title: 'The Data Platform Architecture Map'
-description: 'There is no best data platform architecture — only one that fits your constraints. The five axes that decide, and a map of every school this series will visit.'
+description: 'Pick a data platform architecture from five numbers: data volume, freshness, query load, team size and budget. One fictional bakery chain, a 40-line scoring script with real output, and a map of the 14 parts in this series.'
 date: 2026-07-28
 category: Architecture
 tags: [dp-architectures, data-platform, architecture, data-engineer]
@@ -11,118 +11,252 @@ part: 1
 cover: images/dp-arch-map.png
 ---
 
-Ask five architects to design "a data platform" and you will get five different diagrams — and, uncomfortably, all five can be right. A data platform for a 10-person startup, a 500-store retailer, and a regulated bank are three different machines that happen to share a name.
+No data platform architecture is best everywhere. The right one is the one that fits your numbers. This lesson turns five numbers about one company into a decision table that names an architecture. You will reuse the table in every later part of the series. You need basic Python.
 
-This series is a guided tour of the major architecture schools — warehouse, lakehouse, streaming, mesh, small data, multi-tenant, and more — with one question asked relentlessly: **under which constraints does this design win?**
+## What you will build
 
-![The Data Platform Architecture Map](images/dp-arch-map.png)
+A script that checks six architecture schools against one fictional company: a chain of 40 bakeries. Its last line names the pick.
 
-## What you'll learn
+```text
+option                   scale fresh query  team  cost  verdict
+Small data (P8)             ok    ok    ok    ok    ok  pass
+Classic warehouse (P2)      ok    ok    ok    ok    ok  pass
+Lakehouse (P3)              ok    ok    ok    NO    NO  out
+…
+pick: Small data (P8)
+```
 
-- Argue why there is no "best" data architecture — only fits and misfits.
-- Score any use case on the five axes that actually decide an architecture.
-- Navigate the map of 14 architectures this series covers.
-- See how one problem gets three different right answers for three customers.
+## Four words you need
 
-**Prerequisites:** the Data Engineer Roadmap (S02) helps a lot — this series chooses between the things S02 teaches you to build.
+| Term | Meaning in one line |
+|---|---|
+| **Architecture school** | A family of designs, such as warehouse, lakehouse or streaming. |
+| **Freshness** | How old the newest data on a report may be: a day, an hour, a minute. |
+| **Hard limit** | A number the design cannot break, such as "needs at least 3 engineers". |
+| **Decision table** | One row per option, one column per limit, `ok` or `NO` in each cell. |
 
-## 1. The uncomfortable premise: there is no "best"
+## 1. Write the company down as numbers
 
-Architecture debates sound like technology debates ("lakehouse vs warehouse!") but are actually **constraint debates**. Every school on this map was invented by someone whose constraints made the previous school painful:
+**Input.** The bakery chain, as its managers describe it:
 
-- The data lake was born because warehouses couldn't hold cheap, messy, unstructured data.
-- The lakehouse was born because lakes became swamps nobody could trust.
-- Kappa was born because maintaining Lambda's two codepaths hurt.
-- Data mesh was born because one central team became everyone's bottleneck.
-- And the "small data" counter-movement was born because most companies adopted all of the above while their entire history still fits on one large server.
+| Question | Answer |
+|---|---|
+| How much data? | 0.3 TB of history, about 0.2 TB more per year |
+| How fresh must reports be? | Hourly is fine for sales and stock |
+| Who queries? | 25 staff on dashboards, about 10 at the same time |
+| Who runs it? | 2 engineers, one team |
+| Budget? | $2,000 per month |
 
-None of these inventions deleted the previous one. **They stacked.** Your job is not to pick the newest — it's to pick the one whose birth-pain matches your current pain.
+**Code.** Save this as `pick.py`:
 
-## 2. The five axes that actually decide
+```python
+# The numbers of one fictional company: a 40-shop bakery chain
+company = {
+    "data_tb_now": 0.3,        # all history so far
+    "growth_tb_year": 0.2,     # new data per year
+    "freshness_min": 60,       # most urgent report may be this many minutes old
+    "queries_at_once": 10,     # peak: 25 staff on dashboards, ~10 at once
+    "engineers": 2,            # people who will run the platform
+    "domain_teams": 1,         # teams that would own their own data
+    "budget_usd_month": 2000,  # monthly running cost the company accepts
+}
 
-Before any diagram, score your situation on five axes. Every recommendation in this series traces back to them:
+def summary(c, years=3):
+    tb = c["data_tb_now"] + c["growth_tb_year"] * years
+    print(f"in {years} years: {tb:.1f} TB | fresh <= {c['freshness_min']} min | "
+          f"{c['queries_at_once']} queries at once | {c['engineers']} engineers | "
+          f"${c['budget_usd_month']}/month")
+    return tb
 
-| Axis | The question | Why it dominates |
-|---|---|---|
-| **Scale** | GBs, TBs, or PBs — and growing how fast? | Below ~1 TB, almost everything works; above, physics starts voting |
-| **Latency** | Decisions in months, minutes, or milliseconds? | Real-time is 10× the operational cost of batch — pay only if the business acts on it |
-| **Team** | 1 engineer, a team, or many domain teams? | Architectures have headcount requirements; a mesh with 3 engineers is a diagram, not a platform |
-| **Budget** | What can you spend to run it monthly? | Cost is an architecture input, not an afterthought (Part 12 is entirely this) |
-| **Compliance** | PII? Residency? Audit? Regulators? | One "data must stay on-prem" flips the whole map (Part 10) |
+summary(company)
+```
 
-Write your five answers down now — seriously, in a note. Each part of this series ends by telling you which answers point toward, or away from, that architecture.
+**Output:**
 
-## 3. The map
+```text
+in 3 years: 0.9 TB | fresh <= 60 min | 10 queries at once | 2 engineers | $2000/month
+```
+
+**Notice:** we size for 3 years ahead. Even then, 0.9 TB fits on one server.
+
+## 2. Check each school against the numbers
+
+**Input.** Each school has hard limits. The values below are rules of thumb for this lesson. They are illustrative, and real benchmarks vary. Each later part explains where its numbers come from.
+
+```mermaid
+flowchart LR
+  C["Bakery<br/>0.9 TB, 60 min<br/>10 queries, 2 engineers<br/>$2000/month"] --> S{"5 checks:<br/>scale, fresh, query,<br/>team, cost"}
+  S -- "all ok" --> P["Small data $300<br/>Classic warehouse $1500"]
+  S -- "team NO: needs 3 to 8<br/>cost NO: $2500 to $8000" --> O["Lakehouse, Streaming,<br/>Real-time OLAP, Data mesh"]
+  P -- "cheapest = simplest" --> W["pick: Small data"]
+```
+
+**Code.** Replace the last line `summary(company)` with:
+
+```python
+# Rule-of-thumb limits per school (illustrative, not benchmarks)
+#  name                      max_tb fresh_min max_queries min_eng min_teams usd_month
+options = [
+    ("Small data (P8)",             2,  15,      20,  1, 1,  300),
+    ("Classic warehouse (P2)",    100,  60,     200,  2, 1, 1500),
+    ("Lakehouse (P3)",          10000,  60,     200,  3, 1, 2500),
+    ("Streaming, Kappa (P4)",   10000,   1,     200,  4, 1, 4000),
+    ("Real-time OLAP (P5)",      1000,   0.1, 10000,  3, 1, 3000),
+    ("Data mesh (P7)",          10000,  60,    1000,  8, 4, 8000),
+]
+
+def decide(c):
+    tb = summary(c)
+    print(f"{'option':24}" + "".join(f"{h:>6}" for h in
+          ("scale", "fresh", "query", "team", "cost")) + "  verdict")
+    passing = []
+    for name, max_tb, fresh, max_q, eng, teams, usd in options:
+        checks = [tb <= max_tb,
+                  fresh <= c["freshness_min"],
+                  c["queries_at_once"] <= max_q,
+                  c["engineers"] >= eng and c["domain_teams"] >= teams,
+                  usd <= c["budget_usd_month"]]
+        if all(checks):
+            passing.append((usd, name))
+        marks = "".join(f"{'ok' if x else 'NO':>6}" for x in checks)
+        print(f"{name:24}{marks}  {'pass' if all(checks) else 'out'}")
+    # Among the options that pass, the cheapest is also the simplest to run
+    print("pick:", min(passing)[1] if passing else "nothing passes, change a number")
+
+decide(company)
+```
+
+**Output:**
+
+```text
+in 3 years: 0.9 TB | fresh <= 60 min | 10 queries at once | 2 engineers | $2000/month
+option                   scale fresh query  team  cost  verdict
+Small data (P8)             ok    ok    ok    ok    ok  pass
+Classic warehouse (P2)      ok    ok    ok    ok    ok  pass
+Lakehouse (P3)              ok    ok    ok    NO    NO  out
+Streaming, Kappa (P4)       ok    ok    ok    NO    NO  out
+Real-time OLAP (P5)         ok    ok    ok    NO    NO  out
+Data mesh (P7)              ok    ok    ok    NO    NO  out
+pick: Small data (P8)
+```
+
+**Notice:** scale, freshness and query load pass for every school. The bakery's choice is decided by its team and its budget.
+
+## 3. Change one number, watch the pick move
+
+Shop managers now want sold-out items on a screen **within 1 minute**.
+
+**Code.** Add to the end of `pick.py`:
+
+```python
+# Shop managers ask: "show sold-out items within 1 minute"
+print()
+decide({**company, "freshness_min": 1})
+
+# The price of that minute: 2 more engineers and a bigger budget
+print()
+decide({**company, "freshness_min": 1, "engineers": 4, "budget_usd_month": 5000})
+```
+
+**Output** (the first table from step 2 is cut):
+
+```text
+…
+in 3 years: 0.9 TB | fresh <= 1 min | 10 queries at once | 2 engineers | $2000/month
+option                   scale fresh query  team  cost  verdict
+Small data (P8)             ok    NO    ok    ok    ok  out
+Classic warehouse (P2)      ok    NO    ok    ok    ok  out
+Lakehouse (P3)              ok    NO    ok    NO    NO  out
+Streaming, Kappa (P4)       ok    ok    ok    NO    NO  out
+Real-time OLAP (P5)         ok    ok    ok    NO    NO  out
+Data mesh (P7)              ok    NO    ok    NO    NO  out
+pick: nothing passes, change a number
+
+in 3 years: 0.9 TB | fresh <= 1 min | 10 queries at once | 4 engineers | $5000/month
+option                   scale fresh query  team  cost  verdict
+Small data (P8)             ok    NO    ok    ok    ok  out
+Classic warehouse (P2)      ok    NO    ok    ok    ok  out
+Lakehouse (P3)              ok    NO    ok    ok    ok  out
+Streaming, Kappa (P4)       ok    ok    ok    ok    ok  pass
+Real-time OLAP (P5)         ok    ok    ok    ok    ok  pass
+Data mesh (P7)              ok    NO    ok    NO    NO  out
+pick: Real-time OLAP (P5)
+```
+
+**Notice:** "nothing passes" is a useful answer. It tells the managers that one minute costs 2 more engineers and $3,000 more a month. Now they can decide whether 15 minutes is good enough.
+
+## Common mistake: ranking by power
+
+The tempting shortcut is to pick the school that handles the most data with the freshest results. Add this to the end of `pick.py`:
+
+```python
+# Wrong: rank schools by power alone (biggest scale, then freshest data)
+name, max_tb, fresh, max_q, eng, teams, usd = max(options, key=lambda o: (o[1], -o[2]))
+print()
+print("best on paper:", name)
+print(f"it needs {eng} engineers and ${usd}/month, "
+      f"the bakery has {company['engineers']} and ${company['budget_usd_month']}")
+```
+
+**Output** (last lines):
+
+```text
+best on paper: Streaming, Kappa (P4)
+it needs 4 engineers and $4000/month, the bakery has 2 and $2000
+```
+
+**Fix:** check the hard limits first, then pick the cheapest option that passes, as `decide()` does.
+
+## The map of this series
+
+Each part takes one school, explains its limits, and puts it through the same table.
 
 ```mermaid
 flowchart TB
-    subgraph Foundational["Foundational schools"]
-        W["Classic Warehouse<br/><i>P2 — BI & reporting</i>"]
-        L["Lake & Lakehouse<br/><i>P3 — cheap scale + trust</i>"]
-    end
-    subgraph Latency["Latency-driven"]
-        LK["Lambda vs Kappa<br/><i>P4 — streaming</i>"]
-        RT["Real-time OLAP<br/><i>P5 — sub-second serving</i>"]
-        ED["Event-driven & CDC<br/><i>P6 — data in motion</i>"]
-    end
-    subgraph Org["Organization-driven"]
-        M["Data Mesh<br/><i>P7 — many domain teams</i>"]
-        SD["Small Data<br/><i>P8 — most companies</i>"]
-        MT["Multi-tenant<br/><i>P9 — one platform, many customers</i>"]
-    end
-    subgraph Constraint["Constraint-driven"]
-        RG["Regulated industries<br/><i>P10</i>"]
-        AI["AI-ready<br/><i>P11</i>"]
-        C["Cost / FinOps<br/><i>P12</i>"]
-        MG["Migration<br/><i>P13</i>"]
-    end
-    Foundational --> Latency --> Org --> Constraint --> D["Decision framework<br/><i>P14 — choose yours</i>"]
+  N["Your numbers"] --> F["Where data lives<br/>P2 warehouse, P3 lakehouse"]
+  N -- "fresh under 1 min" --> L["P4 streaming, P5 real-time OLAP<br/>P6 CDC"]
+  N -- "4+ domain teams, or under 2 TB,<br/>or many customer tenants" --> O["P7 mesh, P8 small data<br/>P9 multi-tenant"]
+  N -- "regulators, AI use, cost cap,<br/>legacy system" --> X["P10 regulated, P11 AI-ready<br/>P12 cost, P13 migration"]
+  F & L & O & X --> D["P14 decision framework"]
 ```
 
-Four groups, one ending. The **foundational** schools answer "where does data live and how is it shaped". The **latency-driven** group exists because someone said "yesterday's data is too old". The **organization-driven** group exists because architecture must match the shape of your company (Conway's law does not spare data teams). The **constraint-driven** group are overlays — regulation, AI-readiness, cost, and the art of migrating between all of the above without dropping the business.
+| Part | Title | What you get from it |
+|---|---|---|
+| 1 | The Data Platform Architecture Map | This decision table |
+| 2 | The Classic Data Warehouse, Still Undefeated | When one warehouse is enough for BI |
+| 3 | Lake, Warehouse, Lakehouse: the Convergence | Cheap storage at scale that stays trustworthy |
+| 4 | Lambda vs Kappa: Batch & Streaming Architectures | One or two code paths for fresh data |
+| 5 | Real-time Analytics: the OLAP Serving Layer | Sub-second queries for many users |
+| 6 | Event-Driven Data: CDC & the Outbox | Copy changes the moment they happen |
+| 7 | Data Mesh: Promise, Price, Reality | When domain teams should own data |
+| 8 | The Small Data Architecture | Why one server often wins |
+| 9 | Multi-tenant Analytics | One platform serving many customers |
+| 10 | Data Platforms in Regulated Industries | Adding audit, privacy and residency |
+| 11 | The AI-Ready Data Platform | Data that models and agents can use |
+| 12 | Architecting for Cost: FinOps Patterns | Cost as a design input |
+| 13 | Migration Architectures | Moving schools without stopping the business |
+| 14 | Choosing Your Architecture | The full framework, all columns |
 
-## 4. Same problem, three customers, three right answers
+## Recap
 
-To make "it depends" concrete, here's one problem — *"we want dashboards for sales and inventory"* — solved correctly three ways:
+- Describe the company as numbers first: data in 3 years, freshness, queries at once, engineers, budget.
+- Check hard limits, then take the cheapest school that passes.
+- When nothing passes, the table shows which requirement to negotiate.
 
-- **Startup (2 engineers, 50 GB, no compliance):** Postgres replica + DuckDB + a BI tool. Zero distributed systems. This is Part 8, and it is not a compromise — it is the correct architecture for these constraints.
-- **Mid-size retailer (a data team, 5 TB, daily + some hourly):** a warehouse or lakehouse with medallion layers, batch ELT, orchestrated — Parts 2–3, the industry's bread and butter.
-- **Bank (many teams, regulators, on-prem data):** the same logical layers, but wrapped in PII zoning, audit lineage, residency controls, hybrid deployment — Part 10. The diagram doubles in size before the first table is loaded, and that's the cost of the constraint, not over-engineering.
-
-Same business question. Three architectures. All correct. That's the whole thesis of this series.
-
-## 5. Two warnings before we start
-
-1. **Resume-driven architecture is real.** The gravitational pull toward "what's on the conference stage" is strong. The map above has no "trendy" axis — that's deliberate.
-2. **Architectures are rented, not bought.** Constraints change: the startup grows, the batch business goes real-time. Part 13 (migration) is on the map because *every* long-lived platform eventually walks between schools. Design with the exit in mind.
-
-## Practice (10 minutes)
-
-Score a real system on the five axes:
-
-1. Pick one data system you know — at work, or a public case study.
-2. Rate it 1–5 on each axis: data volume, freshness need, team size, budget sensitivity, compliance weight.
-3. Write one sentence: "Given these scores, the architecture I'd expect is ___ — and what they actually run is ___." A mismatch is not automatically wrong; it's a question worth asking. You'll re-do this exercise with sharper eyes after Part 14's decision framework.
+**Try it:** set `"engineers": 3` and `"budget_usd_month": 3000` with the original freshness. Predict the pick, then run it.
 
 ## Check yourself
 
-1. Why does this series refuse to name a "best" architecture?
-2. Name the five axes from memory.
-3. A 5-person startup and a bank both need customer analytics. Which axes push them toward different architectures?
+1. The bakery grows to 40 TB in 3 years and nothing else changes. Which row flips first?
+2. Why does `decide()` pick the cheapest passing option rather than the one with the highest limits?
 
 <details><summary>See answers</summary>
 
-1. Because architecture is a fit between a design and a context — volume, freshness, team, budget, compliance. Change the context and the "best" answer changes with it.
-2. Data volume, freshness requirement, team size/skill, budget sensitivity, compliance weight.
-3. Team size (5 engineers vs hundreds), budget sensitivity (runway vs regulated budget), and compliance weight (almost none vs heavy) — pushing the startup toward simple managed/serverless and the bank toward governed, isolated, auditable platforms.
+1. Small data fails `scale` (limit 2 TB). The classic warehouse still passes and becomes the pick.
+2. Every extra capability costs engineers and money to run. If the cheap option already meets all limits, the extra power buys nothing.
 
 </details>
 
-## Key takeaways
-
-- There is no best data platform architecture — each school was born from a specific pain, and they stack rather than replace each other.
-- Five axes decide everything: scale, latency, team shape, budget, compliance. Score yourself before touching a diagram.
-- The same business need has different correct architectures for a startup, a mid-size company, and a regulated enterprise.
-- Beware resume-driven architecture; design with migration in mind — constraints will change.
+**Read more:** compliance (personal data, residency, audit) is a sixth column that can veto any row. Part 10 adds it. Why each school was invented and the cost of switching later belong to Parts 2 to 13.
 
 *Next up — Part 2: The Classic Data Warehouse, Still Undefeated.*

@@ -1,6 +1,6 @@
 ---
-title: 'Git, Testing, Code Review — the Real Job Skills'
-description: 'Git as a graph you stop fearing, the three tests worth writing, reviews that catch what compilers cannot, and reading code as the underrated superpower.'
+title: 'Find the Commit That Broke It: a Test Plus git bisect run'
+description: 'A cart total was right last week and is wrong today, with 8 commits in between. Write one unittest, hand it to git bisect run, and let Git name the bad commit in 3 steps. Real output at every step.'
 date: 2026-08-03
 category: Developer
 tags: [cs-foundations, git, testing, career]
@@ -11,115 +11,229 @@ cover: images/s01-p09-hero.png
 part: 9
 ---
 
-Nothing in this part is on a university syllabus, and all of it is in every working day. The uncomfortable truth of professional software: **code is read, reviewed, and maintained far more than it is written** — and the skills for that side of the job are learnable, mechanical, and chronically undertaught. Four of them, then.
+The cart total was right last week. Today it is wrong, and 8 commits landed in between. In this lesson you write one test and let Git find the guilty commit for you, in 3 checkouts instead of 8. You need basic Python and `git commit`.
 
-## What you'll learn
+## What you will build
 
-- Think of Git as a graph, so "lost" work becomes findable instead of frightening.
-- Write the three kinds of test that pay rent, and skip the ones that don't.
-- Give and receive code review in a way that makes changes better rather than slower.
-- Read unfamiliar code deliberately — the skill nobody interviews for and everybody needs.
+At the end, one command tests 3 of the 8 commits and prints the culprit:
 
-**Prerequisites:** None. Some Git experience helps, but nothing here assumes fluency.
+```text
+785d43c2afd4a09738806af2b7f379ce649210c4 is the first bad commit
+commit 785d43c2afd4a09738806af2b7f379ce649210c4
+Author: dev <dev@example.com>
+Date:   Thu Mar 5 10:00:00 2026 +0000
 
-## 1. Git: it's a graph, and you already know graphs
-
-Part 3 taught you graphs; Git is one — **commits are nodes pointing at their parents; branches are just movable name-tags on nodes**. Internalize that sentence and Git's menace evaporates: merging is joining two chains at a node; `HEAD` is "the tag you're standing on"; nothing you've committed is ever truly lost (`git reflog` is the graph's undo history — the panic-eraser everyone learns one bad afternoon too late).
-
-Daily craft, distilled:
-
-- **Commits are units of meaning, not save points.** One logical change per commit, with a message whose first line answers *"what does applying this do?"* ("Fix duplicate orders on retry" — not "fix", not "wip"). Your future self bisecting a bug at 2 a.m. is the audience.
-- **Branches are cheap conversation scopes**: one branch = one reviewable change. The thousand-line branch that "does everything" is unreviewable (see below) and unmergeable in equal measure.
-- **Pull before you push, and read what happened.** Merge conflicts aren't errors — they're Git *refusing to guess* between two truths (a very check-then-act flavor of problem, P8); resolving them means deciding, not deleting one side until it compiles.
-
-## 2. Testing: three kinds pay rent, the rest is theater
-
-S02-P03 said it for pipelines; here's the general form. Coverage percentage is a vanity metric (Part 4's accuracy-lies lesson, transplanted) — what matters is *which* tests exist:
-
-1. **Behavior tests for the logic that earns money** — small, fast, hand-checkable (5 inputs, known answers). They define what the code *promises*, which is why they double as documentation that can't go stale.
-2. **Regression tests from every real bug** — the incident-leaves-a-fixture habit: each production bug becomes the test that prevents its sequel. This is how suites grow teeth instead of weight.
-3. **One end-to-end smoke test** — does the whole thing start, connect, and answer at all? It catches the "everything passes but nothing runs" class of failure that unit tests are structurally blind to.
-
-The discipline that makes all three work: **tests run on every change, automatically** (CI), and a red test blocks the merge. A test suite that can be skipped is a suggestion box. And the design side-effect nobody advertises: code that's hard to test (needs a database, the network, and a full moon) is *telling you* its dependencies are tangled — the same border-typing instinct from S02-P03 fixes both.
-
-## 3. Code review: the highest-leverage hour of your week
-
-Review exists to catch what compilers and tests can't: wrong assumptions, missing edge cases, unclear naming, designs that will hurt in six months. Craft for both sides:
-
-**As the author** — you are selling a change, so lower the price: keep it small (a 200-line review gets *better* scrutiny than a 2,000-line one — reviewer attention is Part 6's fixed budget, human edition), write a description saying *why* (the diff already shows what), and review your own diff first — you'll catch a third of the comments before anyone else spends time on them.
-
-**As the reviewer** — read the description, then the tests (*they state intended behavior faster than the code does*), then the code. Comment on: correctness (walk one concrete input through it — P4's habit), edge cases (empty, duplicate, concurrent — the P8 question "what if two of these run at once?"), and clarity ("I couldn't follow this" is valid, valuable feedback). Skip style nits a formatter should own — automate those out of the conversation entirely. And distinguish **blocking** ("this loses data when X") from **preference** ("I'd name this differently") — reviews rot into resentment when every comment carries the same weight.
-
-The cultural core, worth stating once and meaning: **review the code, not the person; receive review as free senior attention, not as attack.** Teams that get this compound; teams that don't churn.
-
-## 4. Reading code: the skill interviews never test
-
-You'll spend more hours in *other people's code* than your own — debugging it, extending it, reviewing it. The mechanical method, since nobody teaches one:
-
-1. **Entry points first** — `main`, the route table, the DAG definition: what runs when?
-2. **Follow one real request/row end to end** — depth on one path beats breadth on all files (the same single-example walk that P4 recommended for review).
-3. **Read the tests as specification** — they demonstrate intended use with working examples.
-4. **Ask the graph, not your eyes**: `git log -p -- path/file` answers "why is this weird code here?" better than staring — someone fixed a real bug with that weirdness, and the commit message (see above, on writing good ones — the loop closes) says which.
-
-## Practice (25 minutes — lose a commit on purpose, then get it back)
-
-Nothing here touches a real repository. You'll create a throwaway one, destroy work in the two ways that actually frighten people, and recover from both — after which `reflog` stops being trivia:
-
-```bash
-mkdir git-lab && cd git-lab && git init -q
-for m in first second third; do echo "$m" >> log.txt; git add -A; git commit -qm "$m"; done
-git log --oneline                       # three commits, a straight line
-
-# 1. The graph, drawn by Git itself
-git switch -qc feature
-echo "feature work" >> log.txt && git commit -qam "feature commit"
-git switch -q main && echo "main work" >> log.txt && git commit -qam "main commit"
-git log --oneline --graph --all          # the fork is visible: branches are just labels
-
-# 2. DESTROY #1: a hard reset that "loses" two commits
-git switch -q feature
-git log --oneline                        # note the top commit hash
-git reset --hard HEAD~2
-git log --oneline                        # the work is gone from the branch…
-
-# 3. RECOVER: the commits still exist — reflog remembers where HEAD has been
-git reflog | head -5
-git reset --hard <hash-from-reflog>      # paste the hash of "feature commit"
-git log --oneline                        # …and it's back. Nothing was ever deleted.
-
-# 4. DESTROY #2: commit to nowhere (detached HEAD), then "lose" it
-git switch -q --detach HEAD~1
-echo "orphan work" >> log.txt && git commit -qam "orphan commit"
-git switch -q feature                    # Git warns you're leaving a commit behind
-git log --oneline --all | grep orphan || echo "orphan commit not on any branch"
-
-# 5. RECOVER: find it in reflog and give it a name
-git reflog | head -5
-git branch rescued <orphan-hash>         # a branch is just a label pointing at a node
-git log --oneline rescued | head -2
+    Refactor total to index tuples
 ```
 
-Expected results: after the hard reset the commits vanish from `git log` but are all still listed in `git reflog` — because a reset moves a *label*, it doesn't delete nodes. The same is true of the detached-HEAD commit: it's unreachable from any branch, not gone, and creating a branch at its hash makes it ordinary again. Once you've done this twice, the sentence "branches are labels on a graph of commits" becomes something you've verified rather than something you were told, and the panic that normally follows `reset --hard` disappears.
+## Five words you need
+
+| Term | Meaning in one line |
+|---|---|
+| **Regression** | Something that used to work and now does not. |
+| **Good / bad commit** | A commit where the test passes / fails. |
+| **`git bisect`** | Binary search over history: check out the middle commit, ask "good or bad?", halve the range. |
+| **`git bisect run`** | Same search, but Git runs your command and reads its exit code instead of asking you. |
+| **Exit code** | The number a program returns. `0` means good to bisect, `1` to `127` means bad (except `125`, which means "skip"). |
+
+## 1. Build a history with one hidden bug
+
+**Input.** A throwaway repo with 8 commits. Commit 5 is a "harmless refactor" that stops multiplying by quantity. Fixed author and dates make the hashes identical on your machine.
+
+```mermaid
+flowchart LR
+  c1["9141719<br/>Add cart total<br/>GOOD"] --> c2[12758c8] --> c3[f56efb6] --> c4[bdbb47d] --> c5["785d43c<br/>Refactor total<br/>qty dropped"] --> c6[58a1b89] --> c7[7e2b526] --> c8["f485f15<br/>main<br/>BAD"]
+```
+
+**Code.** Save as `make_repo.sh` in an empty folder, then run `bash make_repo.sh`.
+
+```bash
+# make_repo.sh: build a throwaway repo with 8 commits, fixed author and dates
+set -e
+rm -rf shop && mkdir shop && cd shop && git init -q -b main
+export GIT_AUTHOR_NAME=dev GIT_AUTHOR_EMAIL=dev@example.com
+export GIT_COMMITTER_NAME=dev GIT_COMMITTER_EMAIL=dev@example.com
+n=0
+commit() {  # commit "message": one commit per day, fixed timestamp
+  n=$((n+1))
+  export GIT_AUTHOR_DATE="2026-03-0${n}T10:00:00Z" GIT_COMMITTER_DATE="2026-03-0${n}T10:00:00Z"
+  git add -A && git commit -qm "$1"
+}
+
+cat > cart.py <<'PY'
+def total(items):
+    return sum(price * qty for _name, price, qty in items)
+PY
+commit "Add cart total"
+
+echo "# shop" > README.md;                         commit "Add README"
+echo "CURRENCY = 'USD'" >> cart.py;                commit "Add currency constant"
+printf 'def money(cents):\n    return f"{cents / 100:.2f}"\n' >> cart.py
+commit "Add money formatter"
+
+# commit 5: the "harmless refactor" that drops qty
+sed -i 's/return sum(price \* qty for _name, price, qty in items)/return sum(item[1] for item in items)/' cart.py
+commit "Refactor total to index tuples"
+
+echo "Run: python3 cart.py" >> README.md;          commit "Document usage"
+printf 'FREE_SHIPPING_CENTS = 5000\n' >> cart.py;  commit "Add free shipping threshold"
+sed -i 's/# shop/# Shop/' README.md;               commit "Fix README title"
+git log --oneline
+```
+
+**Output:**
+
+```text
+f485f15 Fix README title
+7e2b526 Add free shipping threshold
+58a1b89 Document usage
+785d43c Refactor total to index tuples
+bdbb47d Add money formatter
+f56efb6 Add currency constant
+12758c8 Add README
+9141719 Add cart total
+```
+
+**Notice:** none of the messages says "bug". Reading the log will not find it. A test will.
+
+## 2. Write a test that tells good from bad
+
+**Input.** A cart with 3 items. The right total is 300 + 400 + 3600 = 4300 cents.
+
+| name | price (cents) | qty |
+|---|---|---|
+| pen | 150 | 2 |
+| notebook | 400 | 1 |
+| bag | 1200 | 3 |
+
+**Code.** Save as `test_cart.py` next to `make_repo.sh`, **outside** the repo. Every old commit can then use it.
+
+```python
+import sys, unittest
+sys.path.insert(0, ".")          # import cart.py from the checked-out commit
+from cart import total
+
+class TestTotal(unittest.TestCase):
+    def test_quantity_counts(self):
+        items = [("pen", 150, 2), ("notebook", 400, 1), ("bag", 1200, 3)]
+        self.assertEqual(total(items), 4300)   # 300 + 400 + 3600
+
+unittest.main()
+```
+
+Run it on `main`, then on the first commit:
+
+```bash
+cd shop
+python3 -B ../test_cart.py; echo "exit code: $?"
+git switch -q --detach 9141719 && python3 -B ../test_cart.py; echo "exit code: $?"
+git switch -q main
+```
+
+**Output:**
+
+```text
+F
+======================================================================
+FAIL: test_quantity_counts (__main__.TestTotal.test_quantity_counts)
+…
+AssertionError: 1750 != 4300
+…
+FAILED (failures=1)
+exit code: 1
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+OK
+exit code: 0
+```
+
+**Notice:** `main` exits `1` and the first commit exits `0`. That pair of exit codes is all `git bisect run` needs. The `-B` flag stops Python writing a `__pycache__` folder into the repo.
+
+## 3. Let Git search: `git bisect run`
+
+**Code.** Mark the bad end (`main`) and the good end (`9141719`), then hand over the test. `2>/dev/null` hides the unittest report so you can see Git's steps.
+
+```bash
+git bisect start main 9141719
+git bisect run python3 -B ../test_cart.py 2>/dev/null
+git bisect reset
+```
+
+**Output:**
+
+```text
+Bisecting: 3 revisions left to test after this (roughly 2 steps)
+[bdbb47d4c4cc89db424e9619bb6c93db78f971bd] Add money formatter
+running 'python3' '-B' '../test_cart.py'
+Bisecting: 1 revision left to test after this (roughly 1 step)
+[58a1b892cbd90f38ec6376e1a1ed42779baa62f3] Document usage
+running 'python3' '-B' '../test_cart.py'
+Bisecting: 0 revisions left to test after this (roughly 0 steps)
+[785d43c2afd4a09738806af2b7f379ce649210c4] Refactor total to index tuples
+running 'python3' '-B' '../test_cart.py'
+785d43c2afd4a09738806af2b7f379ce649210c4 is the first bad commit
+commit 785d43c2afd4a09738806af2b7f379ce649210c4
+Author: dev <dev@example.com>
+Date:   Thu Mar 5 10:00:00 2026 +0000
+
+    Refactor total to index tuples
+
+ cart.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+bisect found first bad commit
+```
+
+Each run halves the range of suspects:
+
+```mermaid
+flowchart TD
+  s0["Suspects: 6 commits between 9141719 (good) and f485f15 (bad)"]
+  s0 -- "run 1: bdbb47d exit 0, good" --> s1["Suspects: 785d43c, 58a1b89, 7e2b526"]
+  s1 -- "run 2: 58a1b89 exit 1, bad" --> s2["Suspects: 785d43c, 58a1b89"]
+  s2 -- "run 3: 785d43c exit 1, bad" --> s3["First bad: 785d43c Refactor total to index tuples"]
+```
+
+**Notice:** 3 runs, not 8. With 1,000 commits it would be about 10. `git bisect reset` puts you back on `main`. Confirm the culprit with `git show 785d43c -- cart.py`. The added line is `return sum(item[1] for item in items)`, which sums prices and drops `qty`.
+
+## Common mistake: the test lives only in the newest commit
+
+Commit `test_cart.py` into the repo as a 9th commit, then run `git bisect run python3 -B test_cart.py`. Older commits do not have the file:
+
+```text
+[785d43c2afd4a09738806af2b7f379ce649210c4] Refactor total to index tuples
+running 'python3' '-B' 'test_cart.py'
+python3: can't open file '/home/you/demo/shop/test_cart.py': [Errno 2] No such file or directory
+…
+[12758c8aa8462719cae8ba8b34605b2ed7e0cad6] Add README
+running 'python3' '-B' 'test_cart.py'
+python3: can't open file '/home/you/demo/shop/test_cart.py': [Errno 2] No such file or directory
+12758c8aa8462719cae8ba8b34605b2ed7e0cad6 is the first bad commit
+```
+
+Python exits `2` for a missing file. Bisect reads `2` as "bad", so it blames "Add README", a commit that never touched `cart.py`. **Fix:** keep the test outside the repo (or copy it into a temp path), so every commit sees the same test.
+
+## Recap
+
+- A regression hunt needs one good commit, one bad commit, and a test whose exit code tells them apart.
+- `git bisect run <cmd>` does the binary search: about log2(N) runs for N commits.
+- The test must exist, unchanged, at every commit Git checks out. Otherwise exit codes lie.
+
+**Try it:** move the bug to commit 7 by editing `make_repo.sh`. Before running, predict which 3 commits bisect will test. Then run it and check.
 
 ## Check yourself
 
-1. A teammate force-pushed over your branch and your last two commits are "gone" from GitHub. What do you check locally, and why is the situation usually recoverable?
-2. Your team has 4,000 unit tests, 92% coverage, and production breaks weekly on integration issues. What's wrong with this test suite?
-3. You're asked to review a 2,000-line pull request. What do you do?
+1. Commit `58a1b89` fails to import because of a typo that is unrelated to your bug. How do you tell bisect to skip it?
+2. Why does the test belong in the repo after the hunt, even though it had to live outside during the hunt?
 
 <details><summary>See answers</summary>
 
-1. Check `git reflog` in your local clone: it records where your HEAD has been, so the commit hashes are still there and the objects still exist locally until garbage collection. Create a branch at the lost hash and push it. The lesson generalizes — Git almost never destroys committed work, it moves labels.
-2. It's testing the wrong layer. Unit tests with high coverage verify that functions do what they were written to do; they can't catch mismatched assumptions *between* components, which is where production is failing. Add integration tests at the seams that break — the boundaries between services, the database contract, the deploy path — and stop treating coverage percentage as a quality metric.
-3. Ask for it to be split. A 2,000-line review gets rubber-stamped, because nobody can hold that much context and reviewers' attention drops sharply with size — you'll approve bugs politely. If it genuinely can't be split (a generated file, a mechanical rename), say what you actually reviewed and what you didn't, so the record is honest.
+1. Exit `125` for that case. A syntax error makes Python exit `1`, the same code as a failing test. So catch it in the test: wrap the import in `try: from cart import total` / `except SyntaxError: sys.exit(125)`. Code `125` means "cannot test this one", and bisect picks a neighbour instead. By hand, `git bisect skip` does the same.
+2. Committed with the fix, it becomes a regression test. CI then runs it on every change, so the same bug cannot come back unnoticed.
 
 </details>
 
-## Key takeaways
+**Read more:** recovering lost work with `reflog` and choosing which tests to write get their own lessons later. So do code review habits and reading unfamiliar code.
 
-- Git is a graph: commits are nodes, branches are name-tags, reflog is the undo — commit units of meaning with messages your 2 a.m. self can bisect by.
-- Three tests pay rent: behavior tests on money-earning logic, a regression test per real bug, one smoke test — enforced by CI or they're suggestions.
-- Reviews: authors sell small changes with a why; reviewers walk one input, flag blocking vs preference, and let formatters own style.
-- Reading code is the hidden half of the job: entry points → one path end-to-end → tests as spec → `git log` for the archaeology.
-
-*Next up — Part 10: Design Patterns & Abstractions: When to Use, When to Skip.*
+*Next up — Part 10: Design Patterns: Replace an if/elif Chain with a Strategy Dict.*

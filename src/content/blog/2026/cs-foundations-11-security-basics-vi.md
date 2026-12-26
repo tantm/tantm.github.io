@@ -130,4 +130,4 @@ Kết quả mong đợi: query nối chuỗi trả về mọi user từ một c�
 - Secret không bao giờ chạm git; tiêm qua env/secrets manager, `.env.example` cho hình dạng, và rotate mọi thứ từng rò rỉ — lịch sử git là mãi mãi.
 - Least privilege + HTTPS-có-verification + dependency được vá: ba mặc định nhàm chán biến bug thành sự cố thay vì tít báo.
 
-*Tiếp theo — Phần 12: Từ đồ án đến hệ thống production — hồi kết của series.*
+*Tiếp theo — Phần 12: Từ đồ án đến hệ thống production.*

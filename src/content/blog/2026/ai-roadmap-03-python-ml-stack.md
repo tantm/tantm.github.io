@@ -1,6 +1,6 @@
 ---
-title: 'Python ML Stack: numpy → scikit-learn'
-description: 'Four layers, honestly learned: numpy as vectorized thinking, pandas as the data janitor, disciplined notebooks, and scikit-learn pipelines that make leakage hard.'
+title: 'Python ML Stack: Same Seed, Same Score, Every Run'
+description: 'Set up a reproducible ML project before you install numpy: a venv, a pinned requirements file, and a small load → split → model → evaluate pipeline whose output is byte-identical across runs. Stdlib only, real output at every step.'
 date: 2026-07-29
 category: AI
 tags: [ai-roadmap, python, ml]
@@ -11,111 +11,241 @@ cover: images/s03-p03-hero.png
 part: 3
 ---
 
-![The four-layer workbench — and the pipeline living on the top shelf](images/s03-p03-concept1.png)
+Before numpy, pandas and scikit-learn, you need a project where a score means something. This lesson builds a small churn model that prints **the same accuracy on every run**. Any machine with the same Python gets the same number. You need basic Python and a terminal.
 
-Part 2 gave you four math intuitions. This part installs the workbench where they become executable: numpy, pandas, the notebook, and scikit-learn. The goal is not tool tourism — it's the *stack discipline* that Part 4's ML fundamentals will assume, and that separates "ran a tutorial once" from "I trust my own results."
+## What you will build
 
-## What you'll learn
+A folder with a virtual environment, a requirements file, and a 40-line `pipeline.py`. Run it twice and the two outputs are byte-identical:
 
-- Think in arrays with numpy: shapes, broadcasting, masks — vectorization instead of loops.
-- Run the fixed pandas inspection ritual that catches dirty data before it reaches a model.
-- Keep notebooks honest with three rules, so results are reproducible.
-- Build a scikit-learn pipeline that makes leakage — ML's most common silent bug — structurally hard.
-
-**Prerequisites:** Part 2 (the four math intuitions — especially "points in space"). Python basics; S02-P03's border-typing habit helps but isn't required.
-
-## 1. numpy: stop writing loops over numbers
-
-Part 2 said a neural network is stacked matrix machines. numpy is where you *feel* that:
-
-```python
-import numpy as np
-
-emb = np.random.rand(10_000, 768)     # 10k embeddings (Part 2's points-in-space)
-q   = np.random.rand(768)
-
-# cosine similarity to ALL 10k at once — no Python loop:
-sims = emb @ q / (np.linalg.norm(emb, axis=1) * np.linalg.norm(q))
-top5 = np.argsort(sims)[-5:][::-1]    # retrieval, in four lines (hello, RAG)
+```text
+identical
+4086cd8aeb1f5875  run1.txt
+4086cd8aeb1f5875  run2.txt
 ```
 
-The mental shift is **vectorization**: describe the operation on the *whole array* and let compiled C do the loop (CS Foundations P2 explained why that's ~100× faster). The three ideas that cover daily use: **shapes** (`(10000, 768) @ (768,) → (10000,)` — read shapes like sentences and most bugs vanish), **broadcasting** (`emb - emb.mean(axis=0)` stretches the small array over the big one), and **boolean masks** (`sims[sims > 0.8]`). When you meet PyTorch in Part 5, it will be numpy with gradients and a GPU — this layer transfers wholesale.
-
-## 2. pandas: the janitor before the science
-
-Every ML dataset arrives dirty, and pandas is where you look it in the eye. The workflow that matters is a fixed opening ritual, not an API tour:
-
-```python
-df = pd.read_csv("churn.csv")
-df.shape, df.dtypes                 # what am I holding?
-df.isna().sum()                     # where are the holes?
-df["plan"].value_counts(dropna=False)   # what's actually in this column?
-df.describe()                       # ranges sane? (age = -1? amount = 9e9?)
+```mermaid
+flowchart LR
+  A["customers.csv<br/>10 rows"] -- "shuffle with SEED=42" --> B["train: 7 rows<br/>test: ids 3, 4, 8"]
+  B -- "train rows only" --> C["centroids<br/>0: (19.0, 1.0)<br/>1: (4.33, 4.33)"]
+  C -- "predict 3 test rows" --> D["accuracy 2/3 = 0.67"]
 ```
 
-Ten minutes of this ritual per dataset prevents the classic ML embarrassments: the `object` column that's secretly numbers-with-commas, the "boolean" with three values, the duplicate customers that will leak across your train/test split (S02-P03's border-typing habit applies here unchanged). One honest heuristic from the DE world: **fix data problems at this layer, not inside the model** — a model trained around dirty data institutionalizes the dirt.
+## Five words you need
 
-## 3. The notebook, with discipline
+| Term | Meaning in one line |
+|---|---|
+| **venv** | A private folder of Python packages for one project, so projects do not break each other. |
+| **requirements.txt** | The list of exact package versions the project needs, one per line. |
+| **Seed** | The starting number for a random generator. Same seed, same "random" numbers. |
+| **Train / test split** | Learn from one part of the data, measure on the part the model never saw. |
+| **Reproducible** | Same code + same data + same environment gives the same output. |
 
-Notebooks are ML's superpower and its crime scene. The superpower: see a distribution *now*, iterate in seconds. The crime: hidden state — cells run out of order until the notebook lies about what it computes. Three rules keep the power without the lies:
+## 1. Create the project and its environment
 
-1. **"Restart & Run All" must pass before you believe anything** — it's the notebook's equivalent of the re-run test from S02-P03.
-2. **Config and seeds in the first cell** (`SEED = 42`, paths, params) — reproducibility is a Part 2 expectation-over-trials thing, not a luxury.
-3. **Graduate stable code out**: when a cleaning function survives three sessions, it moves to a `.py` module the notebook imports. Notebooks are for *exploring*; modules are for *keeping*.
+**Input.** An empty folder `churn/` with one data file, `customers.csv`. Each row is a customer: monthly visits, support tickets, and whether they left.
 
-## 4. scikit-learn: the API that teaches ML
-
-scikit-learn earns its place not by having every model, but by encoding ML's workflow into one repeating grammar — `fit` / `predict` / `transform` — and one object that quietly prevents the field's most common mistake:
-
-```python
-from sklearn.model_selection import train_test_split
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import LogisticRegression
-
-X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.2,
-                                          random_state=42, stratify=y)
-
-pipe = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
-pipe.fit(X_tr, y_tr)                  # scaler LEARNS mean/std on train ONLY
-print(pipe.score(X_te, y_te))
+```text
+id,visits,tickets,churned
+1,22,0,0
+2,3,4,1
+3,18,1,0
+4,5,3,1
+5,25,0,0
+6,4,5,1
+7,9,3,0
+8,14,1,1
+9,20,1,0
+10,6,4,1
 ```
 
-The pipeline object is the whole lesson. Scale *before* splitting, and the scaler has seen the test set's statistics — your accuracy is now a small lie (**leakage**, Part 2's silent killer, in its most common costume). The pipeline makes the right order structural: every preprocessing step fits on train only, applies to test blindly. This idea — *the model artifact includes its preprocessing* — comes back at production scale in S07-P11's feature platform, where the same leakage rule wears the name "point-in-time correctness."
+**Code.** Run these inside `churn/`:
 
-Two split rules that will save you real pain: **stratify** on the label when classes are imbalanced (fraud at 2% needs both splits to contain fraud), and when data is temporal, **split by time, never randomly** — predicting last month from next month's rows is a time machine, not a model.
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -c "import sys; print(sys.version.split()[0], sys.prefix != sys.base_prefix)"
+python -m pip freeze > requirements.txt
+wc -l requirements.txt
+```
 
-## Practice (45 minutes — installs the whole stack)
+**Output:**
 
-Take any public tabular dataset (a churn or titanic-style CSV):
+```text
+3.13.12 True
+0 requirements.txt
+```
 
-1. **Ritual:** run the four pandas inspection lines from section 2. Write down two real problems you find (there are always at least two).
-2. **Janitor:** fix one of them properly at the pandas layer — parse the numbers-with-commas, collapse the three-valued boolean, drop the duplicates.
-3. **Pipeline:** build the section 4 pipeline, get a test score, note it.
-4. **Break it on purpose:** move the scaling *before* the split (fit the scaler on all data), rerun, and compare scores. Then remove `stratify` and watch class counts in both splits.
-5. **Honesty check:** Restart & Run All from the top — same numbers?
+**Notice:** `True` means Python now runs from `.venv`, not from the system. The requirements file has 0 lines because the pipeline below uses only the standard library. It is still worth committing: the day you install a package, `pip freeze` fills it.
 
-Expected results: step 4's leaked version scores slightly *better* — that's the lie, seen with your own eyes: the model borrowed test-set statistics. Step 5 passing means your numbers are real. Feeling the leakage move the number teaches more than ten articles — including this one.
+## 2. Load the data and split it with a fixed seed
+
+**Code.** Save this as `pipeline.py`:
+
+```python
+import csv
+import random
+
+SEED = 42          # one place, first lines of the file
+TEST_SHARE = 0.3
+
+# 1. Load: every value arrives as a string, so convert on purpose
+with open("customers.csv", newline="") as f:
+    rows = [{k: int(v) for k, v in r.items()} for r in csv.DictReader(f)]
+
+# 2. Split with a private, seeded random generator
+rng = random.Random(SEED)
+ids = [r["id"] for r in rows]
+rng.shuffle(ids)
+n_test = round(len(ids) * TEST_SHARE)
+test_ids = set(ids[:n_test])
+train = [r for r in rows if r["id"] not in test_ids]
+test = [r for r in rows if r["id"] in test_ids]
+print("train ids:", sorted(r["id"] for r in train))
+print("test ids: ", sorted(r["id"] for r in test))
+```
+
+**Output:**
+
+```text
+train ids: [1, 2, 5, 6, 7, 9, 10]
+test ids:  [3, 4, 8]
+```
+
+**Notice:** `random.Random(SEED)` is a generator owned by this script. No other library can move it, so the same 3 customers land in the test set on every run.
+
+## 3. Learn from train, score on test
+
+The model is the simplest one that still learns. Average each class's features on the train rows. Then give each test row the label of the closest average.
+
+**Code.** Add to the end of `pipeline.py`:
+
+```python
+# 3. Feature + model: one centroid per class, learned from train only
+def features(r):
+    return (r["visits"], r["tickets"])
+
+def centroid(group):
+    xs = [features(r) for r in group]
+    return tuple(round(sum(col) / len(col), 2) for col in zip(*xs))
+
+centroids = {label: centroid([r for r in train if r["churned"] == label])
+             for label in (0, 1)}
+print("centroids:", centroids)
+
+def predict(r):
+    x = features(r)
+    dist = {label: sum((a - b) ** 2 for a, b in zip(x, c))
+            for label, c in centroids.items()}
+    return min(dist, key=dist.get)
+
+# 4. Evaluate on rows the model never saw
+hits = 0
+for r in test:
+    p = predict(r)
+    hits += p == r["churned"]
+    print(f"  id={r['id']} visits={r['visits']} tickets={r['tickets']} "
+          f"-> predicted {p}, actual {r['churned']}")
+print(f"accuracy: {hits}/{len(test)} = {hits / len(test):.2f}")
+```
+
+**Output:**
+
+```text
+train ids: [1, 2, 5, 6, 7, 9, 10]
+test ids:  [3, 4, 8]
+centroids: {0: (19.0, 1.0), 1: (4.33, 4.33)}
+  id=3 visits=18 tickets=1 -> predicted 0, actual 0
+  id=4 visits=5 tickets=3 -> predicted 1, actual 1
+  id=8 visits=14 tickets=1 -> predicted 0, actual 1
+accuracy: 2/3 = 0.67
+```
+
+**Notice:** customer 8 visits often and rarely complains, yet left. The model misses it. That is an honest miss, and you can only call it honest if the number does not change by itself.
+
+## 4. Prove it: two runs, one output
+
+**Code.**
+
+```bash
+python pipeline.py > run1.txt
+python pipeline.py > run2.txt
+cmp run1.txt run2.txt && echo "identical"
+sha256sum run1.txt run2.txt | cut -c1-16,65-
+```
+
+**Output:**
+
+```text
+identical
+4086cd8aeb1f5875  run1.txt
+4086cd8aeb1f5875  run2.txt
+```
+
+**Notice:** `cmp` prints nothing when files match, so the word `identical` comes from `&&`. The equal hashes are what you paste into a pull request as proof.
+
+## Common mistake: shuffling with the global generator
+
+It looks harmless to drop the `rng` line and call `random.shuffle` directly:
+
+```python
+ids = [r["id"] for r in rows]
+random.shuffle(ids)        # BUG: global generator, no seed
+```
+
+**Output** (same file, three runs):
+
+```text
+accuracy: 1/3 = 0.33
+accuracy: 2/3 = 0.67
+accuracy: 2/3 = 0.67
+```
+
+```mermaid
+flowchart LR
+  P["pipeline.py"] -- "random.Random(42)" --> S["run 1: 0.67<br/>run 2: 0.67<br/>hash 4086cd8a… twice"]
+  P -- "random.shuffle, no seed" --> U["run 1: 0.33<br/>run 2: 0.67<br/>run 3: 0.67"]
+```
+
+**Fix:** create one `random.Random(SEED)` at the top and pass it to everything that needs randomness. Then a changed score means changed code or data, never luck.
+
+## Next step: the real stack, same discipline
+
+Each stdlib piece above has a library twin. Install them inside the venv and pin them at once:
+
+```bash
+python -m pip install numpy==2.5.5 pandas==3.1.2 scikit-learn==1.10.0
+python -m pip freeze > requirements.txt
+```
+
+| In this lesson | With the libraries |
+|---|---|
+| `csv.DictReader` + `int(v)` | `pandas.read_csv("customers.csv")` |
+| `random.Random(42).shuffle` | `train_test_split(..., random_state=42)` |
+| tuples and `zip` | `numpy` arrays |
+| centroid loop | `sklearn.neighbors.NearestCentroid` |
+
+Re-run the two-run check after the swap. If the hashes still match, the project is still reproducible.
+
+## Recap
+
+- One venv per project, and `pip freeze > requirements.txt` after every install.
+- One seeded generator, created at the top, used for every random step.
+- Two runs, `cmp`, matching hashes: that is your proof, not "it worked on my laptop".
+
+**Try it:** change `TEST_SHARE` to `0.5`. Predict how many test ids print, then run it.
 
 ## Check yourself
 
-1. Why is `emb @ q` on a `(10000, 768)` matrix hundreds of times faster than a Python loop doing the same math?
-2. Your pipeline scores 0.94 with scaling done before the split, and 0.91 with a proper pipeline. Which number do you report, and what happened?
-3. You're predicting next month's churn from a year of user history. How do you split — and why is `train_test_split`'s default wrong here?
+1. You set `SEED = 7`. Will run 1 and run 2 still match? Will accuracy still be 0.67?
+2. A teammate clones the repo and gets a different score. What two things do you compare first?
 
 <details><summary>See answers</summary>
 
-1. Vectorization: numpy dispatches the whole operation to compiled C (with SIMD and cache-friendly memory layout) instead of interpreting a Python bytecode loop per element — the CS Foundations P2 argument, applied.
-2. Report 0.91. The 0.94 leaked: the scaler fit on all rows, so test-set statistics (mean/std) informed training-time preprocessing. The pipeline's number is the honest estimate of performance on unseen data.
-3. Split by time: train on months 1–10, validate on 11, test on 12. A random split scatters future rows into training — the model "predicts" the past using the future, and the score won't survive contact with production.
+1. The two runs still match each other, because the seed is still fixed. The accuracy can change, because a different seed picks different test rows. With seed 7 the test ids are `[2, 4, 9]` and accuracy is `3/3 = 1.00`.
+2. The Python version plus `requirements.txt`, then the seed and data file. Different package versions or a different CSV explain most "same code, different score" reports.
 
 </details>
 
-## Key takeaways
+**Read more:** numpy vectorization, the pandas inspection ritual for dirty data, and notebook discipline each get their own lesson. So do scikit-learn pipelines that prevent leakage.
 
-- numpy is vectorized thinking: shapes, broadcasting, masks — and it transfers wholesale to PyTorch later.
-- pandas is the janitor layer: a fixed inspection ritual per dataset, and dirt fixed *there*, not inside the model.
-- Notebooks need three rules — Restart & Run All, seeds up front, graduate stable code to modules.
-- scikit-learn's pipeline makes leakage structurally hard: preprocessing fits on train only; stratify imbalanced labels; split temporal data by time.
-
-*Next up — Part 4: ML Fundamentals: Learn, Evaluate, Don't Overfit.*
+*Next up — Part 4: ML Fundamentals: Catch Overfitting With Your Own Eyes.*

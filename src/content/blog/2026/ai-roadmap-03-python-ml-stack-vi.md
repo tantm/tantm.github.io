@@ -1,6 +1,6 @@
 ---
-title: 'Python ML stack: numpy → scikit-learn'
-description: 'Bốn lớp, học thật thà: numpy là tư duy vector hoá, pandas là lao công dữ liệu, notebook có kỷ luật, và pipeline scikit-learn khiến leakage khó xảy ra.'
+title: 'Python ML stack: cùng seed, cùng điểm số, chạy bao nhiêu lần cũng vậy'
+description: 'Dựng một project ML chạy lại được trước khi cài numpy: venv, file requirements ghim version, và pipeline nhỏ load → split → model → evaluate cho output giống hệt nhau từng byte qua mỗi lần chạy. Chỉ dùng stdlib, có output thật ở từng bước.'
 date: 2026-07-29
 category: AI
 tags: [ai-roadmap, python, ml]
@@ -11,111 +11,241 @@ cover: images/s03-p03-hero.png
 part: 3
 ---
 
-![Bàn thợ bốn tầng — và pipeline nằm trên kệ trên cùng](images/s03-p03-concept1.png)
+Trước khi học numpy, pandas hay scikit-learn, bạn cần một project mà điểm số in ra là đáng tin. Bài này dựng một model churn nhỏ, **chạy lần nào cũng ra đúng một accuracy**. Máy khác cùng version Python cũng ra đúng số đó. Yêu cầu: biết Python cơ bản và dùng được terminal.
 
-Phần 2 cho bạn bốn trực giác toán. Phần này lắp cái bàn thợ nơi chúng trở thành thứ chạy được: numpy, pandas, notebook, và scikit-learn. Mục tiêu không phải du lịch công cụ — mà là *kỷ luật của stack* mà Phần 4 (ML fundamentals) sẽ mặc định bạn có, thứ tách "từng chạy một tutorial" khỏi "tôi tin kết quả của chính mình."
+## Bạn sẽ dựng được gì
 
-## Bạn sẽ học được gì
+Một thư mục gồm virtual environment, file requirements và `pipeline.py` khoảng 40 dòng. Chạy hai lần, hai output giống nhau tới từng byte:
 
-- Tư duy theo mảng với numpy: shape, broadcasting, mask — vector hoá thay cho loop.
-- Chạy nghi thức soi pandas cố định để bắt dữ liệu bẩn trước khi nó chạm vào model.
-- Giữ notebook trung thực bằng ba luật, để kết quả tái lập được.
-- Dựng pipeline scikit-learn khiến leakage — con bug thầm lặng phổ biến nhất của ML — khó xảy ra về mặt cấu trúc.
-
-**Cần biết trước:** Phần 2 (bốn trực giác toán — nhất là "điểm trong không gian"). Python cơ bản; thói quen type-ở-biên-giới của S02-P03 là lợi thế nhưng không bắt buộc.
-
-## 1. numpy: ngừng viết loop trên các con số
-
-Phần 2 nói neural network là chồng máy-matrix. numpy là nơi bạn *cảm* điều đó:
-
-```python
-import numpy as np
-
-emb = np.random.rand(10_000, 768)     # 10k embedding (các điểm-trong-không-gian của Phần 2)
-q   = np.random.rand(768)
-
-# cosine similarity với CẢ 10k cùng lúc — không một vòng loop Python:
-sims = emb @ q / (np.linalg.norm(emb, axis=1) * np.linalg.norm(q))
-top5 = np.argsort(sims)[-5:][::-1]    # retrieval, trong bốn dòng (chào RAG)
+```text
+identical
+4086cd8aeb1f5875  run1.txt
+4086cd8aeb1f5875  run2.txt
 ```
 
-Cú chuyển não là **vector hoá**: mô tả phép toán trên *cả mảng* và để C đã compile lo vòng loop (CS Foundations P2 giải thích vì sao nhanh ~100×). Ba ý phủ hết việc hằng ngày: **shape** (`(10000, 768) @ (768,) → (10000,)` — đọc shape như đọc câu văn là đa số bug tan biến), **broadcasting** (`emb - emb.mean(axis=0)` kéo giãn mảng nhỏ phủ lên mảng lớn), và **boolean mask** (`sims[sims > 0.8]`). Khi gặp PyTorch ở Phần 5, nó sẽ là numpy có gradient và GPU — lớp này chuyển giao nguyên khối.
-
-## 2. pandas: lao công đi trước khoa học
-
-Mọi dataset ML đều đến trong tình trạng bẩn, và pandas là nơi bạn nhìn thẳng vào mắt nó. Workflow quan trọng là một nghi thức khai cuộc cố định, không phải tour API:
-
-```python
-df = pd.read_csv("churn.csv")
-df.shape, df.dtypes                 # mình đang cầm cái gì?
-df.isna().sum()                     # lỗ thủng ở đâu?
-df["plan"].value_counts(dropna=False)   # cột này THẬT SỰ chứa gì?
-df.describe()                       # range có tỉnh táo không? (age = -1? amount = 9e9?)
+```mermaid
+flowchart LR
+  A["customers.csv<br/>10 dòng"] -- "shuffle với SEED=42" --> B["train: 7 dòng<br/>test: id 3, 4, 8"]
+  B -- "chỉ dùng dòng train" --> C["centroid<br/>0: (19.0, 1.0)<br/>1: (4.33, 4.33)"]
+  C -- "dự đoán 3 dòng test" --> D["accuracy 2/3 = 0.67"]
 ```
 
-Mười phút nghi thức này mỗi dataset chặn được các màn bẽ mặt ML kinh điển: cột `object` bí mật là số-có-dấu-phẩy, cột "boolean" có ba giá trị, các khách hàng trùng lặp sẽ leak xuyên qua đường cắt train/test (thói quen type-ở-biên-giới của S02-P03 áp nguyên xi vào đây). Một heuristic thật thà từ giới DE: **sửa vấn đề dữ liệu ở lớp này, đừng sửa bên trong model** — model được train quanh dữ liệu bẩn là thể chế hoá cái bẩn.
+## Năm thuật ngữ cần biết
 
-## 3. Notebook, có kỷ luật
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **venv** | Thư mục package Python riêng của một project, để các project không làm hỏng nhau. |
+| **requirements.txt** | Danh sách package kèm version chính xác mà project cần, mỗi dòng một package. |
+| **Seed** | Con số khởi đầu của bộ sinh số ngẫu nhiên. Cùng seed thì ra cùng dãy số "ngẫu nhiên". |
+| **Train / test split** | Học trên một phần dữ liệu, đo trên phần model chưa từng thấy. |
+| **Reproducible** | Cùng code, cùng dữ liệu, cùng môi trường thì ra cùng output. |
 
-Notebook là siêu năng lực của ML và cũng là hiện trường vụ án. Siêu năng lực: thấy một distribution *ngay bây giờ*, lặp trong vài giây. Vụ án: trạng thái ẩn — các cell chạy sai thứ tự cho tới khi notebook nói dối về thứ nó tính. Ba luật giữ được sức mạnh mà không dính lời nói dối:
+## 1. Tạo project và môi trường riêng
 
-1. **"Restart & Run All" phải pass trước khi tin bất cứ điều gì** — phiên bản notebook của bài test chạy-lại từ S02-P03.
-2. **Config và seed ở cell đầu tiên** (`SEED = 42`, path, param) — tái lập được là chuyện expectation-trên-nhiều-lần-thử của Phần 2, không phải xa xỉ phẩm.
-3. **Cho code ổn định tốt nghiệp ra ngoài**: hàm cleaning nào sống sót ba phiên làm việc thì chuyển vào module `.py` để notebook import. Notebook để *khám phá*; module để *giữ lại*.
+**Input.** Thư mục rỗng `churn/` có đúng một file dữ liệu `customers.csv`. Mỗi dòng là một khách hàng: số lượt ghé trong tháng, số ticket hỗ trợ, và khách đó đã rời đi hay chưa.
 
-## 4. scikit-learn: bộ API dạy ML
-
-scikit-learn xứng đáng chỗ đứng không phải vì có đủ mọi model, mà vì nó mã hoá workflow của ML vào một ngữ pháp lặp lại — `fit` / `predict` / `transform` — và một object lặng lẽ chặn sai lầm phổ biến nhất của ngành:
-
-```python
-from sklearn.model_selection import train_test_split
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import LogisticRegression
-
-X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.2,
-                                          random_state=42, stratify=y)
-
-pipe = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
-pipe.fit(X_tr, y_tr)                  # scaler CHỈ HỌC mean/std trên train
-print(pipe.score(X_te, y_te))
+```text
+id,visits,tickets,churned
+1,22,0,0
+2,3,4,1
+3,18,1,0
+4,5,3,1
+5,25,0,0
+6,4,5,1
+7,9,3,0
+8,14,1,1
+9,20,1,0
+10,6,4,1
 ```
 
-Object pipeline chính là toàn bộ bài học. Scale *trước khi* split là scaler đã nhìn thấy thống kê của test set — con số accuracy của bạn giờ là một lời nói dối nhỏ (**leakage**, sát thủ thầm lặng của Phần 2, trong bộ áo phổ biến nhất). Pipeline biến thứ tự đúng thành cấu trúc: mọi bước tiền xử lý fit trên train, áp mù lên test. Ý tưởng này — *model artifact bao gồm cả tiền xử lý của nó* — quay lại ở quy mô production trong feature platform của S07-P11, nơi cùng luật leakage mang tên "point-in-time correctness."
+**Code.** Chạy các lệnh sau trong `churn/`:
 
-Hai luật cắt dữ liệu sẽ cứu bạn khỏi đau thật: **stratify** theo label khi lớp mất cân bằng (fraud 2% thì cả hai nửa đều phải chứa fraud), và khi dữ liệu có tính thời gian, **cắt theo thời gian, đừng bao giờ cắt ngẫu nhiên** — đoán tháng trước bằng các dòng của tháng sau là cỗ máy thời gian, không phải model.
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -c "import sys; print(sys.version.split()[0], sys.prefix != sys.base_prefix)"
+python -m pip freeze > requirements.txt
+wc -l requirements.txt
+```
 
-## Thực hành (45 phút — lắp trọn bộ stack)
+**Output:**
 
-Lấy một dataset tabular công khai bất kỳ (CSV kiểu churn/titanic):
+```text
+3.13.12 True
+0 requirements.txt
+```
 
-1. **Nghi thức:** chạy bốn dòng soi pandas ở mục 2. Ghi lại hai vấn đề thật bạn tìm thấy (luôn có ít nhất hai).
-2. **Lao công:** sửa một vấn đề cho tử tế ở lớp pandas — parse số-có-dấu-phẩy, gộp cột boolean ba giá trị, bỏ dòng trùng.
-3. **Pipeline:** dựng pipeline mục 4, lấy điểm test, ghi lại.
-4. **Cố tình phá:** dời scaling *lên trước* split (fit scaler trên toàn bộ dữ liệu), chạy lại, so điểm. Rồi bỏ `stratify` và nhìn tỉ lệ lớp trong hai nửa.
-5. **Kiểm trung thực:** Restart & Run All từ đầu — số có y hệt không?
+**Để ý:** `True` nghĩa là Python đang chạy từ `.venv`, không phải Python của hệ thống. File requirements có 0 dòng vì pipeline bên dưới chỉ dùng thư viện chuẩn. Cứ commit file này. Hôm nào cài package, `pip freeze` sẽ ghi vào đó.
 
-Kết quả mong đợi: bản leak ở bước 4 cho điểm *cao hơn* một chút — chính là lời nói dối, thấy bằng mắt mình: model đã mượn thống kê của test set. Bước 5 pass nghĩa là con số của bạn là thật. Cảm nhận leakage làm con số nhúc nhích dạy nhiều hơn mười bài viết — kể cả bài này.
+## 2. Đọc dữ liệu và chia train/test bằng seed cố định
+
+**Code.** Lưu thành `pipeline.py`:
+
+```python
+import csv
+import random
+
+SEED = 42          # one place, first lines of the file
+TEST_SHARE = 0.3
+
+# 1. Load: every value arrives as a string, so convert on purpose
+with open("customers.csv", newline="") as f:
+    rows = [{k: int(v) for k, v in r.items()} for r in csv.DictReader(f)]
+
+# 2. Split with a private, seeded random generator
+rng = random.Random(SEED)
+ids = [r["id"] for r in rows]
+rng.shuffle(ids)
+n_test = round(len(ids) * TEST_SHARE)
+test_ids = set(ids[:n_test])
+train = [r for r in rows if r["id"] not in test_ids]
+test = [r for r in rows if r["id"] in test_ids]
+print("train ids:", sorted(r["id"] for r in train))
+print("test ids: ", sorted(r["id"] for r in test))
+```
+
+**Output:**
+
+```text
+train ids: [1, 2, 5, 6, 7, 9, 10]
+test ids:  [3, 4, 8]
+```
+
+**Để ý:** `random.Random(SEED)` là bộ sinh số riêng của script này. Không thư viện nào khác chạm vào nó được, nên lần nào cũng đúng 3 khách đó rơi vào tập test.
+
+## 3. Học trên train, chấm điểm trên test
+
+Model ở đây chỉ có hai bước mà vẫn "học". Lấy trung bình feature của từng nhóm trên các dòng train. Dòng test nào gần trung bình của nhóm nào thì gán nhãn nhóm đó.
+
+**Code.** Thêm vào cuối `pipeline.py`:
+
+```python
+# 3. Feature + model: one centroid per class, learned from train only
+def features(r):
+    return (r["visits"], r["tickets"])
+
+def centroid(group):
+    xs = [features(r) for r in group]
+    return tuple(round(sum(col) / len(col), 2) for col in zip(*xs))
+
+centroids = {label: centroid([r for r in train if r["churned"] == label])
+             for label in (0, 1)}
+print("centroids:", centroids)
+
+def predict(r):
+    x = features(r)
+    dist = {label: sum((a - b) ** 2 for a, b in zip(x, c))
+            for label, c in centroids.items()}
+    return min(dist, key=dist.get)
+
+# 4. Evaluate on rows the model never saw
+hits = 0
+for r in test:
+    p = predict(r)
+    hits += p == r["churned"]
+    print(f"  id={r['id']} visits={r['visits']} tickets={r['tickets']} "
+          f"-> predicted {p}, actual {r['churned']}")
+print(f"accuracy: {hits}/{len(test)} = {hits / len(test):.2f}")
+```
+
+**Output:**
+
+```text
+train ids: [1, 2, 5, 6, 7, 9, 10]
+test ids:  [3, 4, 8]
+centroids: {0: (19.0, 1.0), 1: (4.33, 4.33)}
+  id=3 visits=18 tickets=1 -> predicted 0, actual 0
+  id=4 visits=5 tickets=3 -> predicted 1, actual 1
+  id=8 visits=14 tickets=1 -> predicted 0, actual 1
+accuracy: 2/3 = 0.67
+```
+
+**Để ý:** khách số 8 ghé nhiều, ít phàn nàn, vậy mà vẫn bỏ đi. Model đoán sai khách này. Đó là cái sai thật. Bạn chỉ dám gọi nó là "thật" khi con số không tự nhảy giữa các lần chạy.
+
+## 4. Chứng minh: chạy hai lần, một output
+
+**Code.**
+
+```bash
+python pipeline.py > run1.txt
+python pipeline.py > run2.txt
+cmp run1.txt run2.txt && echo "identical"
+sha256sum run1.txt run2.txt | cut -c1-16,65-
+```
+
+**Output:**
+
+```text
+identical
+4086cd8aeb1f5875  run1.txt
+4086cd8aeb1f5875  run2.txt
+```
+
+**Để ý:** `cmp` không in gì khi hai file khớp nhau, nên chữ `identical` là do `&&` in ra. Hai hash bằng nhau là bằng chứng để dán vào pull request.
+
+## Lỗi hay gặp: shuffle bằng bộ sinh số dùng chung
+
+Bỏ dòng `rng` rồi gọi thẳng `random.shuffle` trông có vẻ vô hại:
+
+```python
+ids = [r["id"] for r in rows]
+random.shuffle(ids)        # BUG: global generator, no seed
+```
+
+**Output** (cùng một file, chạy ba lần):
+
+```text
+accuracy: 1/3 = 0.33
+accuracy: 2/3 = 0.67
+accuracy: 2/3 = 0.67
+```
+
+```mermaid
+flowchart LR
+  P["pipeline.py"] -- "random.Random(42)" --> S["lần 1: 0.67<br/>lần 2: 0.67<br/>hash 4086cd8a… cả hai lần"]
+  P -- "random.shuffle, không seed" --> U["lần 1: 0.33<br/>lần 2: 0.67<br/>lần 3: 0.67"]
+```
+
+**Cách sửa:** tạo một `random.Random(SEED)` ở đầu file, truyền nó cho mọi bước cần ngẫu nhiên. Khi đó điểm số đổi thì chỉ có thể do code hoặc dữ liệu đổi, không phải do may rủi.
+
+## Bước tiếp theo: stack thật, vẫn kỷ luật cũ
+
+Mỗi mảnh stdlib ở trên đều có bản tương ứng trong thư viện. Cài chúng trong venv và ghim version ngay:
+
+```bash
+python -m pip install numpy==2.5.5 pandas==3.1.2 scikit-learn==1.10.0
+python -m pip freeze > requirements.txt
+```
+
+| Trong bài này | Khi dùng thư viện |
+|---|---|
+| `csv.DictReader` + `int(v)` | `pandas.read_csv("customers.csv")` |
+| `random.Random(42).shuffle` | `train_test_split(..., random_state=42)` |
+| tuple và `zip` | mảng `numpy` |
+| vòng lặp tính centroid | `sklearn.neighbors.NearestCentroid` |
+
+Đổi xong thì chạy lại bài kiểm tra hai lần. Hash vẫn khớp nghĩa là project vẫn reproducible.
+
+## Tóm tắt
+
+- Mỗi project một venv. Cài package xong là chạy `pip freeze > requirements.txt`.
+- Một bộ sinh số có seed, tạo ở đầu file, dùng cho mọi bước ngẫu nhiên.
+- Bằng chứng là chạy hai lần, `cmp` khớp, hash trùng. Câu "máy em chạy được" không tính.
+
+**Thử ngay:** đổi `TEST_SHARE` thành `0.5`. Đoán trước sẽ in ra bao nhiêu test id, rồi chạy để kiểm tra.
 
 ## Tự kiểm tra
 
-1. Vì sao `emb @ q` trên matrix `(10000, 768)` nhanh hơn hàng trăm lần một vòng loop Python làm cùng phép toán?
-2. Pipeline của bạn cho 0.94 khi scale trước split, và 0.91 với pipeline đúng. Báo cáo con số nào, và chuyện gì đã xảy ra?
-3. Bạn đoán churn tháng tới từ một năm lịch sử user. Cắt dữ liệu thế nào — và vì sao mặc định của `train_test_split` sai ở đây?
+1. Bạn đặt `SEED = 7`. Lần chạy 1 và lần chạy 2 còn khớp nhau không? Accuracy còn là 0.67 không?
+2. Đồng nghiệp clone repo về và ra điểm số khác. Bạn so hai thứ gì trước?
 
 <details><summary>Xem đáp án</summary>
 
-1. Vector hoá: numpy đẩy cả phép toán xuống C đã compile (kèm SIMD và bố trí bộ nhớ thân thiện cache) thay vì thông dịch từng phần tử qua bytecode Python — lập luận của CS Foundations P2, đem ra áp dụng.
-2. Báo 0.91. Con 0.94 bị leak: scaler fit trên toàn bộ dòng, nên thống kê test set (mean/std) đã lọt vào tiền xử lý lúc train. Con số của pipeline mới là ước lượng trung thực trên dữ liệu chưa thấy.
-3. Cắt theo thời gian: train tháng 1–10, validate tháng 11, test tháng 12. Cắt ngẫu nhiên rải các dòng tương lai vào train — model "đoán" quá khứ bằng tương lai, và điểm số sẽ không sống sót khi chạm production.
+1. Hai lần chạy vẫn khớp nhau, vì seed vẫn cố định. Accuracy thì có thể đổi, vì seed khác chọn ra các dòng test khác. Với seed 7, test id là `[2, 4, 9]` và accuracy là `3/3 = 1.00`.
+2. Trước hết là version Python và `requirements.txt`, sau đó là seed và file dữ liệu. Phần lớn trường hợp "cùng code mà khác điểm" là do khác version package hoặc khác file CSV.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** vectorization trong numpy, nghi thức soi dữ liệu bẩn bằng pandas, và kỷ luật dùng notebook sẽ có bài riêng. Pipeline của scikit-learn để chặn leakage cũng vậy.
 
-- numpy là tư duy vector hoá: shape, broadcasting, mask — và chuyển giao nguyên khối sang PyTorch sau này.
-- pandas là lớp lao công: nghi thức soi cố định mỗi dataset, và cái bẩn được sửa *tại đó*, không phải trong model.
-- Notebook cần ba luật — Restart & Run All, seed lên đầu, code ổn định tốt nghiệp thành module.
-- Pipeline của scikit-learn khiến leakage khó về mặt cấu trúc: tiền xử lý chỉ fit trên train; stratify label mất cân bằng; dữ liệu thời gian cắt theo thời gian.
-
-*Tiếp theo — Phần 4: ML fundamentals: học, đánh giá, đừng overfit.*
+*Tiếp theo — Phần 4: ML fundamentals: tận mắt thấy overfitting.*

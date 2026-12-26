@@ -1,6 +1,6 @@
 ---
-title: 'Data Warehouse & the Medallion Architecture'
-description: 'Layer contracts in practice: one orders dataset walked bronze → silver → gold, naming conventions that scale, partitioning, and incremental models done honestly.'
+title: 'Bronze, Silver, Gold: Build a Three-Layer Warehouse in SQLite'
+description: 'Land raw orders in date partitions, dedupe them into a clean table, aggregate daily revenue, then delete the clean layers and rebuild them from raw. Python stdlib only, real output at every step.'
 date: 2026-07-31
 category: Data
 tags: [de-roadmap, warehouse, lakehouse, dbt]
@@ -9,172 +9,228 @@ translationKey: de-roadmap-05
 series: de-roadmap
 cover: images/s02-p05-hero.png
 part: 5
+runnable: true
 ---
 
-Part 4 gave you the star schema. This part is where a working data engineer actually lives: **building the layers** — what each one promises, what code runs between them, and the conventions that keep a 40-model warehouse navigable instead of archaeological. We'll walk one dataset (orders, of course) all the way through.
+Most warehouses split data into three layers: raw, clean, and business-ready. In this lesson you build all three in SQLite with one small orders dataset. You will also delete two layers on purpose and get them back. You need basic Python and SQL. Part 4's star schema helps but is not required.
 
-## What you'll learn
+## What you will build
 
-- State what each medallion layer guarantees, and decide which layer a new table belongs to.
-- Land bronze data with the metadata and partitioning that make re-runs safe.
-- Run silver's four canonical moves in order: cast, dedupe, conform, gate.
-- Write an incremental model without the two bugs it invites (late data and drift).
+Five raw rows go in. Two of them are copies of the same orders. One clean revenue table comes out:
 
-**Prerequisites:** Part 4 (grain, star schema, SCD Type 2). Part 2's window functions appear in the dedupe step.
-
-## 1. Layers are contracts, not folders
-
-The medallion names matter less than what each layer *guarantees* to its readers:
-
-| Layer | Contract | Rebuild? | Who reads it |
-|---|---|---|---|
-| **Bronze** | Exactly what arrived, when it arrived — plus load metadata | **Never** — it's the evidence | Pipelines & debuggers only |
-| **Silver** | Typed, deduplicated, one row means one thing; conformed entities | Anytime, from bronze | DE + advanced analysts |
-| **Gold** | Business definitions applied; star schemas & metrics (S02-P04's craft lives here) | Anytime, from silver | BI, ML, everyone |
-
-Two consequences follow from thinking "contract" instead of "folder".
-
-First, the layer a table belongs to is decided by *its guarantee*, not by which transformation produced it.
-
-Second, **the rebuild column is the whole disaster-recovery plan.** Bronze immutable plus everything else derived means the worst pipeline bug costs you a re-run, not your data.
-
-## 2. Bronze: land it raw, stamp it well
-
-The whole skill of bronze is restraint — plus metadata:
-
-```sql
--- bronze.orders_raw : columns AS THEY ARRIVED (all strings if needed), plus:
-_loaded_at        timestamp,   -- when we ingested it
-_source_file      text,        -- where it came from
-_batch_id         text         -- which run owns it (idempotent overwrite key)
+```mermaid
+flowchart LR
+  B["bronze_orders<br/>5 rows, all text<br/>1001 sent twice<br/>1002 pending → shipped"]
+  S["silver_orders<br/>3 rows, typed<br/>1001 · 1002 · 1003"]
+  G["gold_daily_revenue<br/>03-01: 2 orders, 200.0<br/>03-02: 1 order, 45.5"]
+  B -- "cast + keep latest per order_id" --> S
+  S -- "status = 'shipped', group by day" --> G
 ```
 
-No renaming, no type fixes, no "small cleanups". Every fix you apply in bronze is evidence destroyed — when a silver number looks wrong, bronze is how you learn whether the source lied or your transform did.
+At the end of the lesson, the script prints this after rebuilding silver and gold from bronze:
 
-The one structural decision that matters here is **partitioning** (physically splitting a table by a column's value). Organize by load date, so a run owning "one day" can overwrite exactly its slice, and queries scanning "last week" touch 7 partitions instead of 7 years. One decision buys idempotency, speed, and cost control at once.
-
-## 3. Silver: where trust is manufactured
-
-Silver is the layer with the most actual code. The recurring moves, in their canonical order:
-
-1. **Cast & rename** — strings become types (`amount_cents int`, not float — the money rule), source's `cryptic_col_7` becomes `order_status`.
-2. **Deduplicate** — the Part 2 window pattern (`ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY _loaded_at DESC)`), keeping the latest version of each business key. Change-data-capture feeds make this non-optional: the same order *will* arrive five times.
-3. **Conform entities** — customer and product get their surrogate keys and SCD treatment here, so every downstream fact agrees on who's who.
-4. **Quality gates** — the boring checks that page you *before* the CEO does: not-null keys, accepted status values, row counts within expected range.
-
-Naming convention that scales: `stg_<source>__<entity>` for source-shaped staging, `int_<verb>_<entity>` for reusable intermediates. Every model file opens with its grain sentence — Part 4's habit, enforced socially in review.
-
-## 4. Gold: business logic gets exactly one home
-
-Gold is star schemas plus **metric definitions** — and one rule with teeth: **a business rule is defined once, in gold, never in a dashboard**. The day "revenue" is computed slightly differently in three BI tools is the day the platform loses the trust war, no matter how good the pipelines are. Modern stacks push this into a semantic layer, but the discipline is the same: one definition, one owner, referenced everywhere.
-
-```sql
--- gold.fct_orders : grain = one order line
-SELECT
-    o.order_line_id,
-    c.customer_key,           -- surrogate, SCD2-resolved as-of sale time (P04)
-    d.date_key,
-    o.quantity,
-    o.amount_cents,
-    o.amount_cents - o.cost_cents AS margin_cents   -- defined HERE, only here
-FROM silver.orders o
-JOIN gold.dim_customer c ON ...
+```text
+bronze_orders        5 rows
+silver_orders        3 rows
+gold_daily_revenue   2 rows
+   ('2026-03-01', 2, 200.0)
+   ('2026-03-02', 1, 45.5)
 ```
 
-## 5. Incremental processing, honestly
+## Four words you need
 
-Full-rebuild-every-night is underrated — it's self-healing and simple; run it as long as the numbers allow. When tables grow past it, **incremental models** process only new slices:
+| Term | Meaning in one line |
+|---|---|
+| **Bronze** | Rows exactly as they arrived, plus a note of when. Never edited, never rebuilt. |
+| **Silver** | Typed and deduplicated: one row means one order. Rebuilt from bronze at any time. |
+| **Gold** | Business numbers such as daily revenue. Rebuilt from silver at any time. |
+| **Partition** | A slice of a table owned by one value, here the load date. A re-run replaces only its own slice. |
 
-```sql
--- dbt-style incremental: process only new arrivals
-{{ config(materialized='incremental', unique_key='order_line_id') }}
-SELECT ... FROM {{ ref('stg_shop__orders') }}
-{% if is_incremental() %}
-WHERE _loaded_at > (SELECT max(_loaded_at) FROM {{ this }})
-{% endif %}
+## 1. Bronze: land each night into its own partition
+
+**Input.** Two nightly batches arrive from the shop app. Night 2 re-sends order 1001 and reports that order 1002 has shipped. Then the scheduler retries night 2.
+
+```mermaid
+flowchart LR
+  N1["night 1 batch<br/>1001 shipped<br/>1002 pending"] -- "2 rows" --> P1["partition 2026-03-01<br/>2 rows"]
+  N2["night 2 batch<br/>1001 shipped (re-sent)<br/>1002 shipped<br/>1003 shipped"] -- "3 rows" --> P2["partition 2026-03-02<br/>3 rows"]
+  R["retry of night 2"] -- "DELETE slice, insert 3 rows" --> P2
 ```
 
-Two honest costs come with it.
+**Code.** Save this as `medallion.py`. Every column is `TEXT`, because bronze stores exactly what the source sent.
 
-**Late-arriving data:** an order landing three days late misses a naive `WHERE` window. The standard fix is a *lookback* — reprocess the trailing N days every run, idempotently.
+```python
+import sqlite3
 
-**Drift:** incremental state can quietly diverge from what a full rebuild would produce. Schedule a periodic full refresh as the tripwire.
+db = sqlite3.connect(":memory:")
+db.execute("""CREATE TABLE bronze_orders (
+  order_id TEXT, customer TEXT, amount TEXT, order_date TEXT, status TEXT,
+  _load_date TEXT)""")   # the partition column: which night loaded the row
 
-Incremental is a performance optimization *on top of* an idempotent full-rebuild design — never a replacement for one.
+def land(load_date, rows):
+    db.execute("DELETE FROM bronze_orders WHERE _load_date = ?", (load_date,))
+    db.executemany("INSERT INTO bronze_orders VALUES (?, ?, ?, ?, ?, ?)",
+                   [r + (load_date,) for r in rows])
+    print(f"landed {len(rows)} row(s) into partition {load_date}")
 
-## 6. The orders dataset, end to end
+def show(sql):
+    for row in db.execute(sql):
+        print("  ", row)
 
-`bronze.orders_raw` (as-arrived, partitioned by load date) → `stg_shop__orders` (typed, deduped, quality-gated) → joined with `dim_customer` and `dim_product` (SCD2) → `fct_orders` (one row per line, additive measures, margin defined once) → BI reads gold only.
+night1 = [("1001", "C1", "120.00", "2026-03-01", "shipped"),
+          ("1002", "C2", "80.00",  "2026-03-01", "pending")]
+night2 = [("1001", "C1", "120.00", "2026-03-01", "shipped"),   # re-sent by the source
+          ("1002", "C2", "80.00",  "2026-03-01", "shipped"),   # status changed
+          ("1003", "C1", "45.50",  "2026-03-02", "shipped")]
 
-Every arrow is a re-runnable job owning a dated slice. Every table states its grain. The DAG that orders these arrows is exactly what Part 8 schedules.
+land("2026-03-01", night1)
+land("2026-03-02", night2)
+land("2026-03-02", night2)   # the scheduler retried night 2
+show("SELECT _load_date, count(*) FROM bronze_orders GROUP BY _load_date")
+```
+
+**Output:**
+
+```text
+landed 2 row(s) into partition 2026-03-01
+landed 3 row(s) into partition 2026-03-02
+landed 3 row(s) into partition 2026-03-02
+   ('2026-03-01', 2)
+   ('2026-03-02', 3)
+```
+
+**Notice:** the retry left partition `2026-03-02` at 3 rows. Without the `DELETE` line it shows 6. SQLite has no real partitions, so a column stands in for one. A warehouse stores each slice as its own folder or file group.
+
+## 2. Silver: one row per order, with real types
+
+**Input.** The 5 bronze rows from step 1.
+
+**Code.** Add to `medallion.py`. `ROW_NUMBER()` numbers each order's copies, newest load first, and we keep number 1.
+
+```python
+def build_silver():
+    db.executescript("""
+    DROP TABLE IF EXISTS silver_orders;
+    CREATE TABLE silver_orders AS
+    SELECT order_id, customer,
+           CAST(round(CAST(amount AS REAL) * 100) AS INTEGER) AS amount_cents,
+           order_date, status
+    FROM (SELECT *, ROW_NUMBER() OVER (
+            PARTITION BY order_id ORDER BY _load_date DESC) AS rn
+          FROM bronze_orders)
+    WHERE rn = 1;""")
+
+build_silver()
+show("SELECT * FROM silver_orders ORDER BY order_id")
+```
+
+**Output:**
+
+```text
+   ('1001', 'C1', 12000, '2026-03-01', 'shipped')
+   ('1002', 'C2', 8000, '2026-03-01', 'shipped')
+   ('1003', 'C1', 4550, '2026-03-02', 'shipped')
+```
+
+**Notice:** order 1002 says `shipped`, because the later load won. Money became integer cents (`12000`) so sums never pick up float rounding errors.
+
+## 3. Gold: define revenue once
+
+**Input.** The 3 silver rows from step 2.
+
+**Code.** Add:
+
+```python
+def build_gold():
+    db.executescript("""
+    DROP TABLE IF EXISTS gold_daily_revenue;
+    CREATE TABLE gold_daily_revenue AS
+    SELECT order_date, count(*) AS orders, sum(amount_cents) / 100.0 AS revenue
+    FROM silver_orders
+    WHERE status = 'shipped'          -- the one place "revenue" is defined
+    GROUP BY order_date;""")
+
+build_gold()
+show("SELECT * FROM gold_daily_revenue ORDER BY order_date")
+```
+
+**Output:**
+
+```text
+   ('2026-03-01', 2, 200.0)
+   ('2026-03-02', 1, 45.5)
+```
+
+**Notice:** the `WHERE status = 'shipped'` line is the whole business rule for "revenue". Dashboards read this table, so they all get the same number.
+
+## 4. Delete silver and gold, then rebuild them
+
+**Input.** A bad deploy drops both derived tables. Bronze is untouched.
 
 ![Layers are contracts: bronze is evidence and never rebuilt; silver and gold are derived, so a re-run restores them.](images/s02-p05-concept1.png)
 
-## Practice (25 minutes — build all three layers in DuckDB, locally)
+**Code.** Add:
 
-No warehouse account needed. You'll create the layers, break one on purpose, and watch the rebuild contract save you:
-
-```sql
--- duckdb medallion.db
--- 1. BRONZE: exactly as it arrived, plus load metadata. Note the duplicate order 1002.
-CREATE TABLE bronze_orders_raw AS
-SELECT * FROM (VALUES
-  ('1001','C1','120.00','2026-03-01','shipped', DATE '2026-03-01'),
-  ('1002','C2','80.00', '2026-03-01','pending', DATE '2026-03-01'),
-  ('1002','C2','80.00', '2026-03-01','shipped', DATE '2026-03-02'),  -- same order, later truth
-  ('1003','C1','45.50', '2026-03-02','shipped', DATE '2026-03-02')
-) AS t(order_id, customer_id, amount, order_date, status, _loaded_at);
-
-SELECT count(*) FROM bronze_orders_raw;          -- 4 rows: evidence, duplicates and all
-
--- 2. SILVER: cast → dedupe → gate
-CREATE TABLE silver_orders AS
-SELECT order_id, customer_id,
-       CAST(amount AS DECIMAL(10,2)) AS amount,   -- typed, not string
-       CAST(order_date AS DATE)      AS order_date,
-       status, _loaded_at
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY _loaded_at DESC) AS rn
-      FROM bronze_orders_raw) WHERE rn = 1;       -- keep the latest version per key
-
-SELECT count(*) FROM silver_orders;               -- 3 rows: one row means one order
-SELECT status FROM silver_orders WHERE order_id = '1002';   -- shipped, not pending
-
--- quality gate: this must return 0 rows, or the pipeline should fail
-SELECT * FROM silver_orders WHERE order_id IS NULL OR amount < 0;
-
--- 3. GOLD: the business definition, defined once
-CREATE TABLE gold_daily_revenue AS
-SELECT order_date, sum(amount) AS revenue, count(*) AS orders
-FROM silver_orders WHERE status = 'shipped'       -- "revenue" means shipped. Here. Only here.
-GROUP BY order_date ORDER BY order_date;
-SELECT * FROM gold_daily_revenue;
-
--- 4. The rebuild contract: destroy the derived layers, restore from evidence
-DROP TABLE gold_daily_revenue; DROP TABLE silver_orders;
--- …then re-run steps 2 and 3 verbatim. Same numbers, no data lost.
+```python
+# A bad deploy drops silver and gold. Rebuild both from bronze.
+db.executescript("DROP TABLE silver_orders; DROP TABLE gold_daily_revenue;")
+build_silver()
+build_gold()
+for t in ("bronze_orders", "silver_orders", "gold_daily_revenue"):
+    print(f"{t:20} {db.execute(f'SELECT count(*) FROM {t}').fetchone()[0]} rows")
+show("SELECT * FROM gold_daily_revenue ORDER BY order_date")
 ```
 
-Expected results: bronze holds 4 rows and silver holds 3 — the dedupe window is what turns "everything that arrived" into "one row means one thing", and order 1002 shows `shipped` because the later load won. Gold's revenue counts shipped orders only, and that `WHERE` clause is the entire business definition living in exactly one place. Then dropping silver and gold costs you nothing but a re-run: that is the rebuild column of the contract table, demonstrated rather than asserted.
+**Output:**
+
+```text
+bronze_orders        5 rows
+silver_orders        3 rows
+gold_daily_revenue   2 rows
+   ('2026-03-01', 2, 200.0)
+   ('2026-03-02', 1, 45.5)
+```
+
+**Notice:** same numbers as step 3. Only bronze must be protected. Everything above it is a function of bronze, so a bug in silver costs you one re-run and no data.
+
+## Common mistake: a dashboard that reads bronze
+
+Someone builds a quick revenue chart straight from the raw table:
+
+```python
+show("""SELECT order_date, count(*), sum(CAST(amount AS REAL))
+        FROM bronze_orders WHERE status = 'shipped' GROUP BY order_date""")
+```
+
+**Output:**
+
+```text
+   ('2026-03-01', 3, 320.0)
+   ('2026-03-02', 1, 45.5)
+```
+
+March 1 shows 320.0 instead of 200.0, because order 1001 is counted twice. **Fix:** dashboards read gold only. Bronze is for pipelines and debugging.
+
+## Recap
+
+- Bronze keeps what arrived, as text, in one partition per load date. A re-run replaces its own slice.
+- Silver casts types and keeps the latest copy of each key. Gold holds each business rule once.
+- Silver and gold can always be rebuilt from bronze, so bronze is the only layer to protect.
+
+**Try it:** change `ORDER BY _load_date DESC` to `ASC` in `build_silver()`. Predict order 1002's status and March 1 revenue, then run it.
 
 ## Check yourself
 
-1. A teammate fixes a misspelled country code while loading into bronze. Why is this a problem, and where does the fix belong?
-2. Your incremental model uses `WHERE _loaded_at > (SELECT max(_loaded_at) FROM this)`. Which two failure modes does it invite, and what's the standard mitigation for each?
-3. Marketing's dashboard shows different revenue than finance's. Both query the warehouse. What went wrong architecturally?
+1. A teammate fixes a misspelled customer code while loading into bronze. Why is that a problem?
+2. Night 2 is retried after the `DELETE` ran but before the `INSERT` finished. What does bronze hold afterwards?
 
 <details><summary>See answers</summary>
 
-1. It destroys evidence. When a gold number later looks wrong, bronze is the only way to tell whether the source sent bad data or a transform broke it — and a "helpful" fix in bronze makes that question unanswerable. The fix belongs in silver, where cleaning is the layer's declared job.
-2. Late-arriving data (rows that land after the watermark moved past their timestamp are never picked up — mitigate with a lookback window reprocessing the trailing N days idempotently), and drift (incremental state slowly diverging from what a full rebuild produces — mitigate with a scheduled full refresh as a tripwire).
-3. A business rule got defined outside gold. Each BI tool implemented "revenue" its own way, so the platform has two answers and no owner. The fix is one definition in gold (or a semantic layer), referenced by both dashboards.
+1. Bronze is the evidence. When a gold number looks wrong, bronze tells you whether the source sent bad data or your code broke it. The fix belongs in silver, where cleaning is the job.
+2. Exactly the 3 rows of night 2. The retry deletes whatever is in the `2026-03-02` slice, half-written or not, and inserts the full batch again.
 
 </details>
 
-## Key takeaways
+**Read more:** model naming (`stg_`, `int_`, `fct_`) and quality gates that fail the pipeline get their own lessons later. So do incremental models with a late-data lookback.
 
-- Layers are contracts: bronze = evidence (never rebuilt), silver = manufactured trust, gold = business definitions with exactly one home.
-- Partition bronze by load date — it's simultaneously the idempotency key, the query accelerator, and the cost control.
-- Silver's canon: cast → dedupe (window pattern) → conform (SCD) → quality gates; name models so the layer is visible in the name.
-- Incremental models are an optimization over an idempotent full-rebuild design — with lookbacks for late data and periodic full refreshes as the drift tripwire.
-
-*Next up — Part 6: ETL vs ELT: Building Reliable Batch Pipelines.*
+*Next up — Part 6: ETL vs ELT: Copy Only What Changed, Every Night.*

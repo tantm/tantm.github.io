@@ -89,4 +89,4 @@ Expected results: step 4 usually produces the most surprising finding, because a
 - DR is RPO/RTO chosen by the business at a price presented by engineering: backup→pilot light→warm→active-active, and an unrestored backup is a hope.
 - Read diagrams with the fixed interrogation: trace a request, find the state, find the SPOFs, kill the scariest boxes on paper, and ask what's missing.
 
-*Next up — Part 16: AWS Cost Optimization & the Cert Path — the series finale.*
+*Next up — Part 16: AWS Cost Optimization & the Cert Path.*

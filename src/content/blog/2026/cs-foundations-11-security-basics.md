@@ -130,4 +130,4 @@ Expected results: the concatenated query returns every user from a single crafte
 - Secrets never touch git; env/secret-manager injection, `.env.example` for shape, and rotate anything that ever leaked — git history is forever.
 - Least privilege + HTTPS-with-verification + patched dependencies: three boring defaults that turn bugs into incidents instead of headlines.
 
-*Next up — Part 12: From School Project to Production System — the series finale.*
+*Next up — Part 12: From School Project to Production System.*

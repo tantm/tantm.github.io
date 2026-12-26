@@ -1,6 +1,6 @@
 ---
-title: 'The Minimum Math That Actually Matters'
-description: 'Vectors as arrows, matrices as machines, probability as counting, gradients as walking downhill — the four ideas behind all of ML, without a single proof.'
+title: 'The Minimum Math for ML: Fit a Line by Hand with Gradient Descent'
+description: 'Fit a straight line to 5 data points with gradient descent written in 40 lines of plain Python. Vectors, the dot product and the derivative show up exactly where the code needs them, with real output at every step.'
 date: 2026-07-28
 category: AI
 tags: [ai-roadmap, math, ml]
@@ -11,100 +11,215 @@ cover: images/s03-p02-hero.png
 part: 2
 ---
 
-Math is where most self-taught AI journeys go to die — usually three weeks into a linear algebra course designed for math majors. Here is the liberating truth: to *engineer* AI systems you need **four ideas**, understood intuitively, and the willingness to trust libraries with the arithmetic. This post is those four ideas. No proofs. Pictures and consequences only.
+Every model you will train, from a straight line to an LLM, learns the same way: guess, measure how wrong, step downhill. In this lesson you write that loop by hand in plain Python, no libraries. You need basic Python and nothing from a math degree.
 
-## What you'll learn
+## What you will build
 
-- Hold the four math ideas that power all of practical AI: vectors, matrices, probability, gradient descent.
-- Connect each idea to the AI feature it enables (search, networks, LLM output, training).
-- Know exactly which math topics you can safely skip.
-- Complete a 30-minute exercise that makes idea 1 permanent.
+A script that starts from a bad guess and finds the line behind 5 data points by itself. Here is the end of its output:
 
-**Prerequisites:** none. This is written for engineers who "aren't math people".
-
-## 1. Idea 1 — A vector is a point; similarity is distance
-
-A vector is just a list of numbers — and a list of numbers is a **location in space**. `[2, 3]` is a point on a plane; a 768-number embedding is a point in 768-dimensional space. You can't picture 768 dimensions; nobody can. Picture 2 and trust the algebra to generalize.
-
-The payoff is one insight that runs half of modern AI:
-
-> **Things with similar meaning land near each other.**
-
-"Dog" and "puppy" → nearby points. "Dog" and "invoice" → far apart. That's all an embedding is: a learned function that puts meaning into geometry. And the workhorse measurement is **cosine similarity** — do two arrows point the same way? (1 = same direction, 0 = unrelated, −1 = opposite.)
-
-```python
-import numpy as np
-def cos_sim(a, b):
-    return a @ b / (np.linalg.norm(a) * np.linalg.norm(b))
+```text
+step   0  w= 0.000  b= 0.000  loss=57.0000
+step   1  w= 2.500  b= 0.700  loss=1.9400
+step   2  w= 2.040  b= 0.580  loss=0.0932
+…
+step 300  w= 2.001  b= 0.998  loss=0.0000
+orders if open 6 hours: 13.0
 ```
 
-When you build RAG in Part 9, "retrieval" will literally mean "find the stored vectors with the highest cosine similarity to the question's vector". That's the entire trick.
+## Five words you need
 
-## 2. Idea 2 — A matrix is a machine that transforms vectors
+| Term | Meaning in one line |
+|---|---|
+| **Vector** | A list of numbers, such as `[2, 1]`. |
+| **Dot product** | Multiply two vectors position by position, then add: `[2, 1]·[3, 4] = 6 + 4 = 10`. |
+| **Loss** | One number that says how wrong the model is. 0 means perfect. |
+| **Gradient** | The slope of the loss for each parameter: which way is uphill, and how steep. |
+| **Learning rate** | How big a step you take downhill each time. |
 
-A matrix looks like a grid of numbers; think of it as a **function**: vector in, transformed vector out — rotate, stretch, project, mix. Multiplying by a matrix is "applying the machine". Chaining matrices is composing machines.
+## 1. Score a guess with a dot product
 
-Now the punchline you should carry forever:
+**Input.** A small shop logs how many hours it stayed open and how many orders came in:
 
-> A neural network is a stack of matrix machines with a simple "bend" (activation) between each — and **training means adjusting the numbers inside the matrices**.
+| hours open (x) | orders (y) |
+|---|---|
+| 1 | 3 |
+| 2 | 5 |
+| 3 | 7 |
+| 4 | 9 |
+| 5 | 11 |
 
-That's why GPUs matter (they multiply matrices absurdly fast), why models are measured in "parameters" (the count of numbers in those matrices), and what the "175B" in a model name counts. When someone says a model "learned", the literal truth is: billions of matrix entries got nudged.
+The model is a line: `orders = w * hours + b`. Training means finding `w` and `b`.
 
-## 3. Idea 3 — Probability is honest counting
+**Code.** Save this as `model.py`. The prediction is a dot product of `[x, 1]` and `[w, b]`. The loss is the mean squared error, which is also a dot product: the error vector with itself.
 
-You need three probability concepts, all learnable in an afternoon:
+```python
+# hours a shop stays open (x) -> orders that day (y)
+xs = [1, 2, 3, 4, 5]
+ys = [3, 5, 7, 9, 11]
 
-- **Distribution** — where outcomes usually land. Models don't output answers; they output distributions over possible next tokens, and *sampling* picks from it (that's what temperature adjusts — flatten or sharpen the distribution).
-- **Conditional probability** — P(rain | dark clouds): how belief shifts given evidence. Every LLM is a machine for P(next token | all previous tokens). Read that twice: it is the most accurate one-line description of an LLM in existence.
-- **Expectation** — the long-run average. Evals, A/B tests, "the model is right 87% of the time" — all expectations over many trials, which is why one impressive demo proves nothing (a lesson Part 12 turns into a discipline).
+def dot(a, b):
+    return sum(ai * bi for ai, bi in zip(a, b))
 
-Bonus honesty: this is also why **hallucination is not a bug**. A machine that outputs "the most plausible next token" produces plausible falsehoods by construction. Engineering (RAG, grounding, evals) manages it; math says it never fully disappears.
+def predict(x, w, b):
+    return dot([x, 1], [w, b])      # w*x + b*1
 
-## 4. Idea 4 — Gradient descent is walking downhill in fog
+def loss(w, b):
+    errors = [predict(x, w, b) - y for x, y in zip(xs, ys)]
+    return dot(errors, errors) / len(xs)   # mean squared error
 
-Training needs to make a model less wrong. Define a **loss** (a number measuring wrongness), then improve it:
+print("dot([2, 1], [3, 4]) =", dot([2, 1], [3, 4]))
+print("start w=0, b=0 -> loss", loss(0, 0))
+for w in [0, 1, 2, 3, 4]:
+    print(f"w={w}, b=1 -> loss {loss(w, 1)}")
+```
 
-1. You are on a foggy mountainside (current parameters, current loss).
-2. Feel the slope under your feet — that's the **gradient**: the direction of steepest "more wrong".
-3. Step the *opposite* way. Step size = **learning rate**.
-4. Repeat a few million times.
+**Output:**
 
-That's the whole algorithm behind everything from linear regression to frontier LLMs. And the two classic failure modes are now obvious:
+```text
+dot([2, 1], [3, 4]) = 10
+start w=0, b=0 -> loss 57.0
+w=0, b=1 -> loss 44.0
+w=1, b=1 -> loss 11.0
+w=2, b=1 -> loss 0.0
+w=3, b=1 -> loss 11.0
+w=4, b=1 -> loss 44.0
+```
 
-- Learning rate too big → you leap across valleys and never settle (loss zigzags or explodes).
-- Learning rate too small → you inch along forever (loss barely moves).
+Plot those five losses and you get a valley:
 
-When you watch a training loss curve in Part 5, you'll be watching one hiker's altitude log.
+```mermaid
+xychart-beta
+  title "Loss for each w, with b fixed at 1"
+  x-axis "w" ["0", "1", "2", "3", "4"]
+  y-axis "loss" 0 --> 50
+  line [44, 11, 0, 11, 44]
+```
 
-## 5. What you explicitly do NOT need
+**Notice:** the loss is lowest at `w=2`, and it rises on both sides. Training is the search for the bottom of this valley without trying every value.
 
-- Proofs, eigen-anything, measure theory, or hand-computed derivatives — autograd differentiates for you.
-- Statistics-degree fluency — the three probability ideas above cover engineering work.
-- To feel guilty about it. You can (and should) go deeper later — *pulled by need*, not pushed by guilt. Needing math you don't have yet is a great problem: it means you're building.
+## 2. Find which way is downhill
 
-## Practice (30 minutes)
+With 2 parameters you cannot plot every guess, and a real model has billions. So you ask a local question: if I nudge `w` a tiny bit, does the loss go up or down? That ratio is the **derivative**. Together, the derivatives for `w` and `b` form the gradient.
 
-In a notebook: make ten 2-D points for animal words and vehicle words (invent coordinates — meaning "size" and "speed"). Compute all pairwise cosine similarities. Watch clusters appear. Congratulations — you now understand embeddings, similarity search, and the geometry of meaning better than most people who talk about them.
+**Code.** Add to `model.py`. The first function measures the slope by nudging. The second uses the formula, which is a dot product again.
+
+```python
+def slope_by_nudging(w, b, h=0.0001):
+    dw = (loss(w + h, b) - loss(w, b)) / h
+    db = (loss(w, b + h) - loss(w, b)) / h
+    return dw, db
+
+def gradient(w, b):
+    errors = [predict(x, w, b) - y for x, y in zip(xs, ys)]
+    dw = 2 * dot(errors, xs) / len(xs)
+    db = 2 * sum(errors) / len(xs)
+    return dw, db
+
+print("nudging :", [round(v, 2) for v in slope_by_nudging(0, 0)])
+print("formula :", gradient(0, 0))
+```
+
+**Output** (new lines only):
+
+```text
+nudging : [-50.0, -14.0]
+formula : (-50.0, -14.0)
+```
+
+**Notice:** both slopes are negative. The loss drops as `w` and `b` grow, so downhill means increasing both. The formula matches the nudge, and libraries such as PyTorch compute it for you automatically.
+
+## 3. Walk downhill, one step at a time
+
+One step uses everything so far. Here is the first step with real numbers:
+
+```mermaid
+flowchart LR
+  A["w=0, b=0"] -- "predict 5 points" --> B["errors<br/>-3, -5, -7, -9, -11"]
+  B -- "dot(errors, errors) / 5" --> C["loss 57.0"]
+  B -- "gradient" --> D["dw=-50, db=-14"]
+  D -- "w - 0.05 × dw<br/>b - 0.05 × db" --> E["w=2.5, b=0.7<br/>loss 1.94"]
+```
+
+**Code.** Add the training loop:
+
+```python
+def train(lr, steps, every):
+    w, b = 0.0, 0.0
+    for step in range(steps + 1):
+        if step < 3 or step % every == 0:
+            print(f"step {step:3d}  w={w:6.3f}  b={b:6.3f}  loss={loss(w, b):.4f}")
+        dw, db = gradient(w, b)
+        w, b = w - lr * dw, b - lr * db   # step downhill
+    return w, b
+
+w, b = train(lr=0.05, steps=300, every=50)
+print("orders if open 6 hours:", round(predict(6, w, b), 2))
+```
+
+**Output** (new lines only):
+
+```text
+step   0  w= 0.000  b= 0.000  loss=57.0000
+step   1  w= 2.500  b= 0.700  loss=1.9400
+step   2  w= 2.040  b= 0.580  loss=0.0932
+step  50  w= 2.049  b= 0.823  loss=0.0057
+step 100  w= 2.021  b= 0.925  loss=0.0010
+step 150  w= 2.009  b= 0.968  loss=0.0002
+step 200  w= 2.004  b= 0.986  loss=0.0000
+step 250  w= 2.002  b= 0.994  loss=0.0000
+step 300  w= 2.001  b= 0.998  loss=0.0000
+orders if open 6 hours: 13.0
+```
+
+**Notice:** the first step removes 97% of the loss, and the rest is slow polishing. The script found `w=2, b=1` on its own, and it now predicts a day it has never seen.
+
+## Common mistake: a learning rate that is too big
+
+A bigger step sounds faster. Past a certain size, every step jumps over the valley and lands higher on the other side.
+
+**Code.** Add:
+
+```python
+print("--- learning rate 0.2 ---")
+train(lr=0.2, steps=6, every=1)
+```
+
+**Output:**
+
+```text
+--- learning rate 0.2 ---
+step   0  w= 0.000  b= 0.000  loss=57.0000
+step   1  w=10.000  b= 2.800  loss=793.6400
+step   2  w=-27.360  b=-7.520  loss=11055.5792
+step   3  w=112.048  b=31.120  loss=154011.2743
+…
+step   6  w=-5714.985  b=-1582.806  loss=416359144.1190
+```
+
+**Fix:** if the loss grows and `w` flips sign every step, lower the learning rate. Try dividing it by 10 first.
+
+## Recap
+
+- A prediction is a dot product of the input vector and the parameter vector.
+- The gradient tells each parameter which way is downhill. You can check it by nudging.
+- Training is a loop: predict, compute the loss, step against the gradient. The learning rate sets the step size.
+
+**Try it:** set `lr=0.01` and predict the loss at step 300 before you run it. Bigger or smaller than with `0.05`?
 
 ## Check yourself
 
-1. Two product descriptions have cosine similarity 0.94; another pair scores 0.12. What can you conclude, and what *can't* you conclude?
-2. An LLM "picks the next token". Which of the four ideas describes what it's actually doing?
-3. Training loss goes down for 3 hours, then explodes to infinity. Which idea is at play, and what's the classic knob to check?
+1. At `w=3, b=1` the loss is 11. Is the slope for `w` positive or negative there?
+2. A training run shows the loss falling for an hour, then jumping to huge numbers. What do you change first?
+3. Why does a real model need the gradient instead of trying every value of `w`, as step 1 did?
 
 <details><summary>See answers</summary>
 
-1. The first pair is much closer in meaning-space (as the embedding model sees it); the second is unrelated. You can't conclude they're factually equivalent or high quality — similarity is geometric closeness, not truth.
-2. Idea 3, probability: the model outputs a probability distribution over all tokens and samples from it — "picking" is honest counting over learned frequencies.
-3. Idea 4, gradient descent: steps were likely too large (learning rate too high), so the walk overshot the valley and diverged. The classic knob: lower the learning rate.
+1. Positive. The loss rises as `w` moves from 2 to 3, so the downhill step makes `w` smaller.
+2. Lower the learning rate. Steps that are too big overshoot the valley, as the 0.2 run shows.
+3. A real model has millions or billions of parameters. Trying every combination is impossible, but one gradient computation points all of them downhill at once.
 
 </details>
 
-## Key takeaways
+**Read more:** a matrix runs many dot products at once, and it is the core of a neural network layer. Matrices, cosine similarity for embeddings, and LLM token probabilities each get their own lesson later in the series.
 
-- Vectors put meaning into geometry; cosine similarity measures "same direction" — the engine of embeddings and RAG.
-- A neural network is stacked matrix-machines; training nudges the numbers inside them.
-- An LLM is P(next token | context); temperature shapes the distribution; hallucination is a property, not a bug.
-- Gradient descent = walking downhill in fog; the loss curve is the hiker's altitude log.
-
-*Next up — Part 3: Python ML Stack: numpy → scikit-learn.*
+*Next up — Part 3: Python ML Stack: Same Seed, Same Score, Every Run.*

@@ -149,4 +149,4 @@ Kết quả mong đợi: retriever từ khoá trượt câu "how do I change my 
 - Chơi hybrid: vector cho nghĩa, keyword cho từ chính xác, reranker để tiêu top-k nhỏ bé cho khôn; index đặt trong hạ tầng nhàm chán cho tới khi scale lên tiếng.
 - Golden set + recall@k trước khi tune prompt; bắt buộc citation và "tôi không biết" có căn cứ — và chạy lại eval ở mọi thay đổi pipeline.
 
-*Tiếp theo — Phần 10: Agents: LLM biết dùng tool.*
+*Tiếp theo — Phần 10: AI Agents: tool use, planning, orchestration.*

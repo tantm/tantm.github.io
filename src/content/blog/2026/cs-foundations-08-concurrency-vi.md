@@ -1,6 +1,6 @@
 ---
-title: 'Concurrency không nước mắt'
-description: 'Cuộc đua check-then-act, bốn tuyến phòng thủ theo thứ tự ưu tiên, deadlock như bài toán bàn ăn, và async/await giải thích thật thà — concurrency cho người phải ship.'
+title: 'Concurrency: bán 5 món, bộ đếm chỉ ghi 1'
+description: 'Năm thread, mỗi thread ghi nhận một đơn, vậy mà bộ đếm dùng chung chỉ lên 1. Tái hiện lost update lần nào cũng ra, sửa bằng một Lock, rồi thu hẹp lock để bản sửa không tốn thời gian. Có output thật ở từng bước.'
 date: 2026-08-02
 category: Developer
 tags: [cs-foundations, concurrency, performance]
@@ -11,137 +11,192 @@ cover: images/s01-p08-hero.png
 part: 8
 ---
 
-Phần 5 giới thiệu thread như bạn cùng phòng chia sẻ memory; Phần 7 cho thấy một race condition mặc áo database. Phần này đối mặt concurrency trực diện — không phải sở thú hàn lâm các primitive, mà là **một hình dạng bug gây ra gần hết nước mắt**, bốn tuyến phòng thủ theo thứ tự ưu tiên, và async/await thực chất là gì bên dưới lớp cú pháp.
+Năm quầy thanh toán, mỗi quầy bán một món, nhưng bộ đếm của shop chỉ ghi 1. Bài này cho bạn tái hiện lỗi lost update đó lần nào chạy cũng ra. Sau đó sửa bằng một `Lock`, rồi làm cho bản sửa chạy nhanh. Yêu cầu: biết Python cơ bản và khái niệm thread ở Phần 5.
 
-## Bạn sẽ học được gì
+## Bạn sẽ dựng được gì
 
-- Nhận ra một hình dạng bug duy nhất đứng sau gần như mọi sự cố concurrency.
-- Áp bốn tuyến phòng thủ theo thứ tự, để lock là thứ bạn với tới sau cùng chứ không phải đầu tiên.
-- Giải thích deadlock và hai bài thuốc chuẩn.
-- Nói được async/await thật sự mua cái gì — và trường hợp nó chẳng mua được gì.
+Ba dòng cuối của script: lỗi race, bản sửa chậm, bản sửa nhanh.
 
-**Cần biết trước:** Phần 5 (process và thread). Phần 7 có ích cho các tuyến phòng thủ ở mức database.
-
-## 1. Một hình dạng bug: check-then-act
-
-Gần như mọi bug concurrency bạn sẽ gặp là pattern này:
-
-```python
-if counter < limit:      # CHECK — đúng với cả hai thread
-    counter += 1         # ACT — cả hai cùng act; vượt limit
+```text
+sold: 1 (expected 5), took 0.01s
+sold: 5 (expected 5), took 0.05s
+sold: 5 (expected 5), took 0.01s
 ```
 
-Giữa cú check và cú act, một thread khác đã thay đổi thế giới. Bán trùng một ghế, gửi email hai lần, vượt rate limit — tất cả cùng một hình dạng. Ngay cả `counter += 1` đứng một mình cũng bí mật là ba bước (đọc, cộng, ghi — cỗ máy Phần 2 lộ hình), và hai thread có thể đan xen chúng thành một cú mất-update.
+## Bốn thuật ngữ cần biết
 
-Sự tàn nhẫn nằm ở xác suất: cú đan xen xảy ra cỡ một phần triệu lần chạy — vô hình trong test, hằng tuần ngoài production (nơi scheduler của Phần 5 preempt vào đúng khoảnh khắc tệ nhất, được khối lượng bảo đảm). **Bạn không test cho hết được bug concurrency; bạn thiết kế cho chúng biến mất.**
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **Race condition** | Kết quả phụ thuộc vào việc thread nào tình cờ chạy trước. |
+| **Lost update** | Hai thread cùng đọc một giá trị cũ, lần ghi sau xoá mất lần ghi trước. |
+| **Lock** | Mỗi lúc chỉ một thread được chạy đoạn code nằm trong `with lock:`. |
+| **Critical section** | Mấy dòng phải chạy liền một khối: ở đây là đọc bộ đếm rồi ghi lại. |
 
-## 2. Bốn tuyến phòng thủ, theo thứ tự ưu tiên
+## 1. Tái hiện lỗi: bán 5 món, bộ đếm ghi 1
 
-**Phòng thủ 1 — Đừng chia sẻ (tốt nhất).** Không có trạng thái mutable dùng chung thì không có cuộc đua. Mỗi worker sở hữu dữ liệu của nó (các run sở hữu partition của S02-P03 chính là điều này ở quy mô pipeline); các worker giao tiếp bằng cách **chuyền message qua queue** (cái queue của Phần 3, giờ gánh trọng lượng thật) thay vì sờ chung biến. Đây là lý do phong cách "share nothing, pass messages" thống trị thiết kế hiện đại — từ channel của Go tới microservices (S06 một ngày nào đó) tới mọi worker-pool bạn sẽ viết.
+**Input.** Bộ đếm `sold` bắt đầu từ 0. Có năm thread, từ `t1` tới `t5`, mỗi thread ghi nhận một đơn.
 
-**Phòng thủ 2 — Làm cho bất biến.** Dữ liệu không ai đổi được thì chia sẻ vô hạn vẫn an toàn. Dựng list mới thay vì mutate; snapshot config lúc khởi động; coi message là đông cứng khi đã gửi. (Sự bất biến của bronze, S02-P05, là tuyến phòng thủ này ở quy mô warehouse.)
-
-**Phòng thủ 3 — Đẩy xuống thứ đã giải sẵn.** Cú `UPDATE ... WHERE` nguyên tử của database (Phần 7), increment nguyên tử của Redis, delivery gần-exactly-once của queue — các team hạ tầng đã dành hàng thập kỷ cho những cái lock của họ để bạn khỏi phải viết cái của mình. Với phối hợp xuyên *process*, đằng nào đây cũng là cửa duy nhất: cái mutex trong-process của bạn vô nghĩa với hai mươi pod còn lại (bò đàn của S04-P03), và vì thế "distributed lock" hầu như luôn nghĩa là "để database/Redis phân xử."
-
-**Phòng thủ 4 — Lock, hẹp thôi (đường cùng).** Khi trạng thái mutable dùng chung là không tránh khỏi, một mutex biến check-then-act thành nguyên tử:
+**Code.** Lưu thành file `shop.py`. Lệnh `time.sleep(0.01)` nằm giữa bước đọc và bước ghi. Nó ép hệ điều hành chuyển sang thread khác đúng lúc tệ nhất. Ngoài production, vai này do một lần gọi database hay ghi log đảm nhận.
 
 ```python
-with lock:               # mỗi lúc một thread, từ đây...
-    if counter < limit:
-        counter += 1     # ...tới đây. Check và act giờ là một khối.
+import threading, time
+
+sold = 0   # shared counter: items sold today
+
+def checkout(name):
+    global sold
+    seen = sold            # 1. read
+    time.sleep(0.01)       # 2. pause: printing a receipt, a DB call...
+    sold = seen + 1        # 3. write
+    print(f"{name}: read {seen}, wrote {seen + 1}")
+
+def run(target):
+    global sold
+    sold = 0
+    start = time.perf_counter()
+    threads = [threading.Thread(target=target, args=(f"t{i}",)) for i in range(1, 6)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    print(f"sold: {sold} (expected 5), took {time.perf_counter() - start:.2f}s")
+
+run(checkout)
 ```
 
-Tay nghề nằm ở phạm vi: giữ lock trong critical section *ngắn nhất có thể* (không bao giờ quanh I/O — một cái lock giữ xuyên network call biến một request chậm thành vụ kẹt xe toàn công ty), và ưu tiên một lock thô rõ-ràng-đúng hơn năm lock mịn về-lý-thuyết-nhanh-hơn (đo trước — luật Phần 4 áp cho cả tinh chỉnh lock).
+**Output:**
 
-## 3. Deadlock: bài toán triết gia ăn tối, phiên bản đi làm
-
-Lock mang theo cú fail kinh điển của riêng nó: thread A giữ lock 1 muốn lock 2; thread B giữ 2 muốn 1. Cả hai chờ nhau mãi mãi — không crash, không lỗi, chỉ một hệ thống đứng im (các process state `D` của Phần 5 chất đống trong khi CPU ngồi chơi). Hai thuốc chữa dùng được: **giành lock theo một thứ tự toàn cục cố định** (ai cũng lấy account-id-nhỏ-hơn trước thì vòng tròn không thể hình thành — trong code thật nó là dòng "luôn lock account theo thứ tự id" trong logic chuyển tiền), và **timeout khi giành lock** để worker kẹt fail to tiếng thay vì im lặng vĩnh viễn (database làm sẵn giùm: lock timeout và phát hiện deadlock là lý do Phần 7 bảo đẩy xuống).
-
-## 4. Async/await: concurrency không thread (chỉ dành cho sự chờ)
-
-Cái `async`/`await` bạn gặp trong Python, JS và bè bạn *không phải* parallelism. Nó là insight của Phần 2 ("phần lớn việc của server là chờ") được biến thành cú pháp: **một thread, nhiều task tạm dừng** — tại mỗi `await`, task đỗ lại và event loop cho người khác chạy.
-
-```python
-results = await asyncio.gather(*[fetch(u) for u in urls])   # 100 request "cùng lúc"
-# Một thread. Concurrency = chồng lấn sự CHỜ, không phải sự tính.
+```text
+t1: read 0, wrote 1
+t2: read 0, wrote 1
+t3: read 0, wrote 1
+t4: read 0, wrote 1
+t5: read 0, wrote 1
+sold: 1 (expected 5), took 0.01s
 ```
 
-Các hệ quả cắn thật: async toả sáng với fan-out I/O-bound (100 cú gọi API trong thời gian của cú chậm nhất — hình phạt N+1 của Phần 4 được ân xá một phần) và *không làm gì* cho việc CPU-bound — một phép tính nặng bên trong handler async **chặn mọi task trên loop** (sự cố "server async của bọn em đứng hình" kinh điển; thuốc là giao việc CPU cho một process pool). Và một bất ngờ dễ chịu cần ghi chú: bên trong event loop đơn thread, check-then-act *giữa các* `await` vẫn là cuộc đua (task đan xen tại await!), nhưng code tuần tự giữa hai await là nguyên tử — cần ít lock hơn, không phải cần ít suy nghĩ hơn.
+**Để ý:** thread nào cũng đọc được `0`. Bốn đơn biến mất mà không có lỗi nào báo ra. Thứ tự các dòng `t` có thể đổi giữa các lần chạy, còn con số `1` cuối cùng thì không.
 
-Luật quyết định, nối dài câu hỏi Phần 2: **I/O-bound → async (hoặc thread); CPU-bound → process (hoặc đẩy xuống database/queue); phân vân → đo.**
+Đây là chuyện xảy ra giữa hai thread:
 
-## Thực hành (20 phút — làm mất tiền vì một race, rồi khiến nó thành bất khả)
+```mermaid
+sequenceDiagram
+  participant T1 as t1
+  participant S as sold
+  participant T2 as t2
+  T1->>S: đọc, được 0
+  T2->>S: đọc, được 0
+  Note over T1,T2: cả hai ngủ 10 ms
+  T1->>S: ghi 0 + 1 = 1
+  T2->>S: ghi 0 + 1 = 1, đơn của t1 bị mất
+```
 
-Một file Python. Bạn sẽ xem số dư sai đi, sửa nó theo ba cách, và thấy vì sao cách sửa ở database mới là cách sống sót qua nhiều server:
+Bỏ lệnh sleep đi thì lỗi này có khi một triệu lần chạy mới gặp một lần. Test vẫn xanh, còn production thì tuần nào cũng hụt đơn. Lệnh sleep không sinh ra lỗi. Nó chỉ nới rộng khe hở vốn luôn có sẵn, để lần chạy nào bạn cũng thấy.
+
+## 2. Sửa bằng một lock
+
+**Code.** Thêm đoạn này vào cuối `shop.py`. Cả ba bước đọc, chờ, ghi giờ nằm trong `with lock:`.
 
 ```python
-import threading, sqlite3
-
-# 1. RACE: check-then-act trên trạng thái dùng chung
-balance = 1000
-def withdraw_racy(amount):
-    global balance
-    if balance >= amount:          # CHECK
-        for _ in range(1000): pass # một độ trễ tí hon — production là các cú gọi network
-        balance -= amount          # ACT: tới giờ phép kiểm có thể đã cũ
-threads = [threading.Thread(target=withdraw_racy, args=(100,)) for _ in range(20)]
-[t.start() for t in threads]; [t.join() for t in threads]
-print(f"số dư bản racy: {balance}   (lẽ ra không bao giờ âm)")
-
-# 2. TUYẾN 1 — đừng chia sẻ: mỗi worker giữ trạng thái riêng, gộp lại ở cuối
-results = []
-def work_isolated(i): results.append(i * 2)      # không có quyết định dùng chung để hỏng
-ts = [threading.Thread(target=work_isolated, args=(i,)) for i in range(20)]
-[t.start() for t in ts]; [t.join() for t in ts]
-print(f"tách biệt: {len(results)} kết quả, không quyết định chung nào bị làm hỏng")
-
-# 3. TUYẾN 3 — biến check-và-act thành MỘT thao tác nguyên tử (lock, phạm vi hẹp)
-balance = 1000
+# --- Step 2: one lock around read-pause-write ---
 lock = threading.Lock()
-def withdraw_locked(amount):
-    global balance
-    with lock:                     # phép kiểm và hành động giờ không tách rời được
-        if balance >= amount:
-            balance -= amount
-ts = [threading.Thread(target=withdraw_locked, args=(100,)) for _ in range(20)]
-[t.start() for t in ts]; [t.join() for t in ts]
-print(f"số dư có lock: {balance}   (không bao giờ âm)")
 
-# 4. CÁCH SỬA THẬT ở quy mô lớn — đẩy phép kiểm vào chính cú ghi của database
-db = sqlite3.connect(":memory:", check_same_thread=False)
-db.execute("CREATE TABLE acct(id INT PRIMARY KEY, balance INT)")
-db.execute("INSERT INTO acct VALUES (1, 1000)"); db.commit()
-def withdraw_db(amount):
-    cur = db.execute("UPDATE acct SET balance = balance - ? WHERE id = 1 AND balance >= ?",
-                     (amount, amount))            # một câu lệnh: không còn khe hở để đua
-    db.commit()
-    return cur.rowcount                            # 0 dòng = không đủ số dư, gọn gàng
-ts = [threading.Thread(target=withdraw_db, args=(100,)) for _ in range(20)]
-[t.start() for t in ts]; [t.join() for t in ts]
-print("số dư ở db:", db.execute("SELECT balance FROM acct").fetchone()[0])
+def checkout_locked(name):
+    global sold
+    with lock:                 # one thread at a time inside this block
+        seen = sold
+        time.sleep(0.01)
+        sold = seen + 1
+    print(f"{name}: read {seen}, wrote {seen + 1}")
+
+run(checkout_locked)
 ```
 
-Kết quả mong đợi: bản racy thường kết thúc ở số âm — hai mươi thread mỗi con nhìn thấy một số dư đúng lúc chúng kiểm và sai lúc chúng hành động. Cái lock sửa được nó *trong một process*, và đó chính xác là giới hạn của nó: chạy hai bản service thì lock trong process chẳng bảo vệ gì, vì mỗi process có lock riêng. Bản database mới là bản sống sót qua scale ngang, vì phép kiểm nằm bên trong cú ghi và engine cưỡng chế nó. Để ý hình dạng của cách sửa ở cả hai bản chạy được — bạn không thêm phép kiểm, bạn xoá bỏ *khe hở* giữa check và act.
+**Output** (chỉ các dòng mới):
+
+```text
+t1: read 0, wrote 1
+t2: read 1, wrote 2
+t3: read 2, wrote 3
+t4: read 3, wrote 4
+t5: read 4, wrote 5
+sold: 5 (expected 5), took 0.05s
+```
+
+**Để ý:** mỗi thread giờ đọc đúng giá trị mà thread trước vừa ghi. Số đếm đã đúng, nhưng thời gian chạy tăng gấp 5. Lý do: các thread phải xếp hàng ngủ lần lượt.
+
+## 3. Thu hẹp lock: vừa đúng vừa nhanh
+
+Việc in hoá đơn không đụng tới `sold`, nên không cần nằm trong lock. Chỉ bước đọc và bước ghi là phải đi liền nhau, và phần này chỉ mất vài micro giây.
+
+```mermaid
+flowchart LR
+  A["Bước 2: lock rộng<br/>hoá đơn + cập nhật nằm trong<br/>5 x 10 ms nối đuôi"] -- "sold 5, 0.05s" --> R[Kết quả]
+  B["Bước 3: lock hẹp<br/>hoá đơn ở ngoài, chạy song song<br/>chỉ sold += 1 nằm trong"] -- "sold 5, 0.01s" --> R
+```
+
+**Code.** Thêm vào:
+
+```python
+# --- Step 3: slow work outside the lock, only the update inside ---
+def checkout_narrow(name):
+    global sold
+    time.sleep(0.01)           # receipt: no shared data, runs in parallel
+    with lock:
+        sold += 1              # read and write together, microseconds
+
+run(checkout_narrow)
+```
+
+**Output** (chỉ các dòng mới):
+
+```text
+sold: 5 (expected 5), took 0.01s
+```
+
+**Để ý:** số đếm vẫn là 5, thời gian quay về 0.01s. Việc I/O chậm thì để ngoài lock.
+
+## Lỗi hay gặp: chỉ khoá bước ghi
+
+Nhìn qua thì có vẻ an toàn, vì dòng thay đổi `sold` đã nằm trong lock.
+
+```python
+def checkout_wrong(name):
+    global sold
+    seen = sold
+    time.sleep(0.01)
+    with lock:                 # BUG: the lock covers only the write
+        sold = seen + 1
+
+run(checkout_wrong)
+```
+
+**Output:**
+
+```text
+sold: 1 (expected 5), took 0.01s
+```
+
+**Cách sửa:** bước đọc phải nằm chung một `with lock:` với bước ghi. Giá trị đã đọc ở ngoài lock thì vẫn là giá trị cũ.
+
+## Tóm tắt
+
+- `x = x + 1` giữa nhiều thread thật ra là ba bước: đọc, tính, ghi. Thread khác có thể chen vào giữa.
+- Đặt cả bước đọc lẫn bước ghi vào chung một `with lock:`.
+- Giữ lock thật hẹp: việc chậm như I/O thì để ra ngoài.
+
+**Thử ngay:** đổi `range(1, 6)` thành `range(1, 21)` trong `run()`. Đoán trước ba dòng `sold` và ba con số thời gian, rồi mới chạy.
 
 ## Tự kiểm tra
 
-1. Đồng nghiệp sửa một race bằng cách bọc vòng lặp retry quanh thao tác hay fail. Vì sao đây thường không phải cách sửa?
-2. Service của bạn qua hết test concurrency ở local, rồi làm hỏng dữ liệu trên production. Khác biệt khả dĩ nhất là gì?
-3. Bạn thêm `async` vào một hàm dành thời gian resize ảnh nặng CPU. Throughput ra sao, và vì sao?
+1. Bạn xoá `time.sleep(0.01)` ở bước 1 và bộ đếm ra 5. Lỗi đã hết chưa?
+2. Shop chạy thành 3 process riêng, mỗi process có `lock` của nó. Bước 3 còn đếm đúng không?
 
 <details><summary>Xem đáp án</summary>
 
-1. Vì retry chạy lại đúng chuỗi check-then-act và có thể rơi vào đúng khe hở đó lần nữa — nó làm con bug hiếm hơn, không làm nó biến mất, và như thế còn tệ hơn: giờ nó fail khó đoán trên production thay vì fail lặp lại được trong test. Cách sửa thật xoá bỏ khe hở (thao tác nguyên tử, lock hẹp, constraint database); retry chỉ đổi xác suất.
-2. Production chạy nhiều process hoặc nhiều máy, còn test ở local chạy một process. Lock trong process và trạng thái trong memory không bảo vệ được gì xuyên process. Tuyến phòng thủ sống sót là tuyến được cưỡng chế ở chỗ dùng chung — database, hoặc một distributed lock nếu bạn thật sự cần.
-3. Throughput không cải thiện, thậm chí tệ hơn. Async chồng lấn *sự chờ*, không chồng lấn việc tính: trong lúc một coroutine resize ảnh, nó giữ event loop và không gì khác tiến lên được. Việc nặng CPU cần nhiều process (hoặc một ngôn ngữ không có global interpreter lock, hoặc thư viện native nhả nó ra) — async là công cụ sai cho nó.
+1. Chưa. Việc chuyển thread giữa bước đọc và bước ghi chỉ hiếm đi, chứ không mất hẳn. Lệnh sleep chỉ làm lỗi lần nào cũng hiện ra.
+2. Không. `threading.Lock` chỉ có tác dụng trong một process. Mỗi process có `sold` riêng và lock riêng. Muốn đếm chung giữa các process, hãy để một chỗ dùng chung làm cả đọc lẫn ghi trong một bước, ví dụ database chạy `UPDATE ... SET sold = sold + 1`.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** async/await so với thread và process, GIL của Python, và deadlock giữa hai lock sẽ có bài riêng ở phần sau của series.
 
-- Gần như mọi bug concurrency là check-then-act; thiết kế cho nó biến mất, đừng test cho nó hết.
-- Phòng thủ theo thứ tự: đừng chia sẻ (queue giữa các chủ sở hữu), làm bất biến, đẩy tính nguyên tử xuống DB/Redis/queue, và cuối cùng mới lock — hẹp, không bao giờ xuyên I/O.
-- Deadlock cần một vòng tròn: thứ tự lock cố định và timeout phá được nó; database phát hiện giùm bạn.
-- Async/await chồng lấn *sự chờ* trên một thread — món quà cho fan-out I/O, cái bẫy cho việc CPU, và vẫn đua giữa các await.
-
-*Tiếp theo — Phần 9: Git, testing, code review — kỹ năng đi làm thật.*
+*Tiếp theo — Phần 9: Tìm commit làm hỏng code: một test và git bisect run.*

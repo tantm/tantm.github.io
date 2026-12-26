@@ -1,6 +1,6 @@
 ---
-title: 'Data warehouse & kiến trúc medallion'
-description: 'Hợp đồng giữa các lớp trong thực hành: một dataset orders đi trọn bronze → silver → gold, naming convention scale được, partitioning, và incremental model nói thật.'
+title: 'Bronze, silver, gold: dựng warehouse ba lớp bằng SQLite'
+description: 'Nạp đơn hàng thô vào từng partition theo ngày, dedupe thành bảng sạch, tổng hợp doanh thu theo ngày, rồi xoá hai lớp sạch và dựng lại từ dữ liệu thô. Chỉ dùng Python stdlib, có output thật ở từng bước.'
 date: 2026-07-31
 category: Data
 tags: [de-roadmap, warehouse, lakehouse, dbt]
@@ -9,172 +9,228 @@ translationKey: de-roadmap-05
 series: de-roadmap
 cover: images/s02-p05-hero.png
 part: 5
+runnable: true
 ---
 
-Phần 4 trao cho bạn star schema. Phần này là nơi một data engineer thực thụ sinh sống: **thật sự xây các lớp** — mỗi lớp hứa gì, code gì chạy giữa chúng, và các convention giữ cho một warehouse 40 model còn điều hướng được thay vì thành di chỉ khảo cổ. Ta sẽ dắt một dataset (orders, dĩ nhiên) đi trọn con đường.
+Phần lớn warehouse chia dữ liệu thành ba lớp: thô, sạch và số liệu cho business. Bài này dựng đủ ba lớp trong SQLite với một bảng orders nhỏ. Sau đó ta cố tình xoá hai lớp rồi lấy lại. Yêu cầu: biết Python và SQL cơ bản. Đã đọc star schema ở Phần 4 thì tốt, chưa đọc cũng không sao.
 
-## Bạn sẽ học được gì
+## Bạn sẽ dựng được gì
 
-- Nói được mỗi lớp medallion đảm bảo điều gì, và quyết định một bảng mới thuộc lớp nào.
-- Đáp dữ liệu vào bronze kèm metadata và partition khiến việc chạy lại an toàn.
-- Chạy bốn nước đi kinh điển của silver đúng thứ tự: cast, dedup, conform, cổng chất lượng.
-- Viết incremental model mà không dính hai con bug nó mời gọi (dữ liệu muộn và drift).
+Đầu vào là 5 dòng thô, trong đó có 2 dòng trùng đơn hàng. Đầu ra là một bảng doanh thu sạch:
 
-**Cần biết trước:** Phần 4 (grain, star schema, SCD Type 2). Window function của Phần 2 xuất hiện ở bước dedup.
-
-## 1. Lớp là hợp đồng, không phải folder
-
-Tên gọi medallion không quan trọng bằng thứ mỗi lớp *đảm bảo* với người đọc nó:
-
-| Lớp | Hợp đồng | Rebuild? | Ai đọc |
-|---|---|---|---|
-| **Bronze** | Chính xác thứ đã đến, lúc nó đến — kèm metadata của lượt load | **Không bao giờ** — nó là bằng chứng | Chỉ pipeline & người debug |
-| **Silver** | Đã ép kiểu, đã dedup, một dòng mang một nghĩa; entity đã conform | Bất cứ lúc nào, từ bronze | DE + analyst cứng |
-| **Gold** | Định nghĩa business đã áp; star schema & metric (tay nghề S02-P04 sống ở đây) | Bất cứ lúc nào, từ silver | BI, ML, tất cả |
-
-Hai hệ quả rút ra từ việc nghĩ "hợp đồng" thay vì "folder".
-
-Một, bảng thuộc lớp nào được quyết bởi *lời đảm bảo của nó*, không phải bởi phép biến đổi nào sinh ra nó.
-
-Hai, **cột rebuild chính là toàn bộ kế hoạch disaster-recovery.** Bronze bất biến cộng mọi thứ khác dẫn xuất nghĩa là con bug pipeline tệ nhất chỉ tốn của bạn một lần chạy lại, không tốn dữ liệu.
-
-## 2. Bronze: đáp thô, đóng dấu kỹ
-
-Toàn bộ kỹ năng của bronze là sự kiềm chế — cộng metadata:
-
-```sql
--- bronze.orders_raw : các cột Y NHƯ LÚC ĐẾN (toàn string cũng được), cộng thêm:
-_loaded_at        timestamp,   -- ingest lúc nào
-_source_file      text,        -- đến từ đâu
-_batch_id         text         -- lượt chạy nào sở hữu (key ghi đè idempotent)
+```mermaid
+flowchart LR
+  B["bronze_orders<br/>5 dòng, toàn text<br/>1001 bị gửi 2 lần<br/>1002 pending → shipped"]
+  S["silver_orders<br/>3 dòng, đúng kiểu<br/>1001 · 1002 · 1003"]
+  G["gold_daily_revenue<br/>03-01: 2 đơn, 200.0<br/>03-02: 1 đơn, 45.5"]
+  B -- "cast + giữ bản mới nhất mỗi order_id" --> S
+  S -- "status = 'shipped', gom theo ngày" --> G
 ```
 
-Không đổi tên, không sửa kiểu, không "dọn nhẹ". Mỗi cú sửa bạn áp vào bronze là một mẩu bằng chứng bị tiêu huỷ — khi một con số ở silver trông sai, bronze là cách bạn biết source nói dối hay transform của mình nói dối.
+Cuối bài, sau khi dựng lại silver và gold từ bronze, script in ra:
 
-Quyết định cấu trúc duy nhất quan trọng ở đây là **partitioning** (chia bảng theo giá trị một cột, ở mức vật lý). Tổ chức theo ngày load, để một lượt chạy sở hữu "một ngày" ghi đè đúng lát cắt của nó, và query quét "tuần trước" chạm 7 partition thay vì 7 năm. Một quyết định mua được cả idempotency, tốc độ, lẫn khống chế chi phí.
-
-## 3. Silver: nơi niềm tin được sản xuất
-
-Silver là lớp nhiều code thật nhất. Các nước đi lặp lại, theo thứ tự kinh điển:
-
-1. **Cast & rename** — string thành kiểu (`amount_cents int`, không phải float — luật tiền bạc), `cryptic_col_7` của source thành `order_status`.
-2. **Dedup** — pattern window của Phần 2 (`ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY _loaded_at DESC)`), giữ phiên bản mới nhất của mỗi business key. Có change-data-capture feed thì bước này hết là tuỳ chọn: cùng một đơn *chắc chắn sẽ* đến năm lần.
-3. **Conform entity** — customer và product nhận surrogate key và chế độ SCD tại đây, để mọi fact hạ nguồn đồng thuận ai là ai.
-4. **Cổng chất lượng** — các check nhàm chán page bạn *trước khi* CEO page: key not-null, status nằm trong tập cho phép, số dòng trong khoảng kỳ vọng.
-
-Naming convention scale được: `stg_<source>__<entity>` cho staging hình-source, `int_<động từ>_<entity>` cho intermediate tái dùng. Mỗi file model mở đầu bằng câu grain của nó — thói quen Phần 4, enforce bằng áp lực xã hội trong review.
-
-## 4. Gold: business logic có đúng một mái nhà
-
-Gold là star schema cộng **định nghĩa metric** — và một luật có răng: **một quy tắc business được định nghĩa một lần, ở gold, không bao giờ ở dashboard**. Cái ngày "doanh thu" bị tính hơi khác nhau ở ba BI tool là cái ngày platform thua cuộc chiến niềm tin, bất kể pipeline tốt cỡ nào. Stack hiện đại đẩy ý này vào semantic layer, nhưng kỷ luật vẫn vậy: một định nghĩa, một owner, mọi nơi tham chiếu.
-
-```sql
--- gold.fct_orders : grain = một dòng hàng của đơn
-SELECT
-    o.order_line_id,
-    c.customer_key,           -- surrogate, resolve SCD2 theo thời điểm bán (P04)
-    d.date_key,
-    o.quantity,
-    o.amount_cents,
-    o.amount_cents - o.cost_cents AS margin_cents   -- định nghĩa TẠI ĐÂY, chỉ tại đây
-FROM silver.orders o
-JOIN gold.dim_customer c ON ...
+```text
+bronze_orders        5 rows
+silver_orders        3 rows
+gold_daily_revenue   2 rows
+   ('2026-03-01', 2, 200.0)
+   ('2026-03-02', 1, 45.5)
 ```
 
-## 5. Incremental, nói thật
+## Bốn thuật ngữ cần biết
 
-Rebuild-toàn-bộ-mỗi-đêm bị đánh giá thấp — nó tự lành và đơn giản; cứ chạy chừng nào con số còn cho phép. Khi bảng lớn vượt ngưỡng, **incremental model** chỉ xử lý lát cắt mới:
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **Bronze** | Dữ liệu y như lúc nhận, kèm ghi chú nhận lúc nào. Không sửa, không dựng lại. |
+| **Silver** | Đã ép kiểu và bỏ trùng: một dòng là một đơn hàng. Dựng lại từ bronze lúc nào cũng được. |
+| **Gold** | Số liệu business như doanh thu theo ngày. Dựng lại từ silver lúc nào cũng được. |
+| **Partition** | Một lát của bảng, thuộc về một giá trị, ở đây là ngày load. Chạy lại chỉ thay đúng lát của mình. |
 
-```sql
--- incremental kiểu dbt: chỉ xử lý phần mới đến
-{{ config(materialized='incremental', unique_key='order_line_id') }}
-SELECT ... FROM {{ ref('stg_shop__orders') }}
-{% if is_incremental() %}
-WHERE _loaded_at > (SELECT max(_loaded_at) FROM {{ this }})
-{% endif %}
+## 1. Bronze: mỗi đêm nạp vào partition riêng
+
+**Input.** App bán hàng gửi sang hai batch, mỗi đêm một batch. Đêm 2 gửi lại đơn 1001 và báo đơn 1002 đã giao. Sau đó scheduler retry đêm 2 thêm một lần.
+
+```mermaid
+flowchart LR
+  N1["batch đêm 1<br/>1001 shipped<br/>1002 pending"] -- "2 dòng" --> P1["partition 2026-03-01<br/>2 dòng"]
+  N2["batch đêm 2<br/>1001 shipped (gửi lại)<br/>1002 shipped<br/>1003 shipped"] -- "3 dòng" --> P2["partition 2026-03-02<br/>3 dòng"]
+  R["retry đêm 2"] -- "DELETE lát cũ, insert 3 dòng" --> P2
 ```
 
-Hai chi phí thật đi kèm.
+**Code.** Lưu thành file `medallion.py`. Cột nào cũng là `TEXT`, vì bronze giữ đúng những gì nguồn gửi sang.
 
-**Dữ liệu đến muộn:** một đơn đáp trễ ba ngày sẽ lọt lưới cái `WHERE` ngây thơ. Cách sửa chuẩn là *lookback* — mỗi lượt chạy xử lý lại N ngày đuôi, một cách idempotent.
+```python
+import sqlite3
 
-**Drift:** trạng thái incremental có thể lặng lẽ lệch khỏi thứ một cú full rebuild sẽ tạo ra. Xếp lịch full refresh định kỳ làm dây bẫy.
+db = sqlite3.connect(":memory:")
+db.execute("""CREATE TABLE bronze_orders (
+  order_id TEXT, customer TEXT, amount TEXT, order_date TEXT, status TEXT,
+  _load_date TEXT)""")   # the partition column: which night loaded the row
 
-Incremental là tối ưu hiệu năng *đặt trên* một thiết kế full-rebuild idempotent — không bao giờ là thứ thay thế nó.
+def land(load_date, rows):
+    db.execute("DELETE FROM bronze_orders WHERE _load_date = ?", (load_date,))
+    db.executemany("INSERT INTO bronze_orders VALUES (?, ?, ?, ?, ?, ?)",
+                   [r + (load_date,) for r in rows])
+    print(f"landed {len(rows)} row(s) into partition {load_date}")
 
-## 6. Dataset orders, đầu-cuối
+def show(sql):
+    for row in db.execute(sql):
+        print("  ", row)
 
-`bronze.orders_raw` (y-như-đến, partition theo ngày load) → `stg_shop__orders` (ép kiểu, dedup, qua cổng chất lượng) → join `dim_customer` và `dim_product` (SCD2) → `fct_orders` (một dòng mỗi line, measure cộng được, margin định nghĩa một lần) → BI chỉ đọc gold.
+night1 = [("1001", "C1", "120.00", "2026-03-01", "shipped"),
+          ("1002", "C2", "80.00",  "2026-03-01", "pending")]
+night2 = [("1001", "C1", "120.00", "2026-03-01", "shipped"),   # re-sent by the source
+          ("1002", "C2", "80.00",  "2026-03-01", "shipped"),   # status changed
+          ("1003", "C1", "45.50",  "2026-03-02", "shipped")]
 
-Mỗi mũi tên là một job chạy-lại-được sở hữu một lát cắt có ngày. Mỗi bảng khai grain của nó. Cái DAG xếp thứ tự các mũi tên này chính xác là thứ Phần 8 sẽ lập lịch.
+land("2026-03-01", night1)
+land("2026-03-02", night2)
+land("2026-03-02", night2)   # the scheduler retried night 2
+show("SELECT _load_date, count(*) FROM bronze_orders GROUP BY _load_date")
+```
+
+**Output:**
+
+```text
+landed 2 row(s) into partition 2026-03-01
+landed 3 row(s) into partition 2026-03-02
+landed 3 row(s) into partition 2026-03-02
+   ('2026-03-01', 2)
+   ('2026-03-02', 3)
+```
+
+**Để ý:** sau lần retry, partition `2026-03-02` vẫn có 3 dòng. Bỏ dòng `DELETE` đi thì nó thành 6. SQLite không có partition thật nên ta dùng một cột thay thế. Trong warehouse, mỗi lát được lưu thành một folder hoặc một nhóm file riêng.
+
+## 2. Silver: mỗi đơn một dòng, đúng kiểu dữ liệu
+
+**Input.** 5 dòng bronze từ bước 1.
+
+**Code.** Thêm vào `medallion.py`. `ROW_NUMBER()` đánh số các bản của từng đơn, bản load mới nhất là số 1, và ta chỉ giữ số 1.
+
+```python
+def build_silver():
+    db.executescript("""
+    DROP TABLE IF EXISTS silver_orders;
+    CREATE TABLE silver_orders AS
+    SELECT order_id, customer,
+           CAST(round(CAST(amount AS REAL) * 100) AS INTEGER) AS amount_cents,
+           order_date, status
+    FROM (SELECT *, ROW_NUMBER() OVER (
+            PARTITION BY order_id ORDER BY _load_date DESC) AS rn
+          FROM bronze_orders)
+    WHERE rn = 1;""")
+
+build_silver()
+show("SELECT * FROM silver_orders ORDER BY order_id")
+```
+
+**Output:**
+
+```text
+   ('1001', 'C1', 12000, '2026-03-01', 'shipped')
+   ('1002', 'C2', 8000, '2026-03-01', 'shipped')
+   ('1003', 'C1', 4550, '2026-03-02', 'shipped')
+```
+
+**Để ý:** đơn 1002 là `shipped` vì bản load sau được giữ. Số tiền đổi sang cent kiểu integer (`12000`), nên cộng bao nhiêu dòng cũng không dính sai số float.
+
+## 3. Gold: định nghĩa doanh thu ở đúng một chỗ
+
+**Input.** 3 dòng silver từ bước 2.
+
+**Code.** Thêm:
+
+```python
+def build_gold():
+    db.executescript("""
+    DROP TABLE IF EXISTS gold_daily_revenue;
+    CREATE TABLE gold_daily_revenue AS
+    SELECT order_date, count(*) AS orders, sum(amount_cents) / 100.0 AS revenue
+    FROM silver_orders
+    WHERE status = 'shipped'          -- the one place "revenue" is defined
+    GROUP BY order_date;""")
+
+build_gold()
+show("SELECT * FROM gold_daily_revenue ORDER BY order_date")
+```
+
+**Output:**
+
+```text
+   ('2026-03-01', 2, 200.0)
+   ('2026-03-02', 1, 45.5)
+```
+
+**Để ý:** dòng `WHERE status = 'shipped'` chính là toàn bộ quy tắc business của "doanh thu". Mọi dashboard đều đọc bảng này nên ra cùng một con số.
+
+## 4. Xoá silver và gold, rồi dựng lại
+
+**Input.** Một lần deploy lỗi làm mất cả hai bảng dẫn xuất. Bronze vẫn còn nguyên.
 
 ![Lớp là hợp đồng: bronze là bằng chứng và không bao giờ rebuild; silver và gold dẫn xuất, nên chạy lại là dựng lại được.](images/s02-p05-concept1.png)
 
-## Thực hành (25 phút — dựng cả ba lớp bằng DuckDB, ngay trên máy)
+**Code.** Thêm:
 
-Không cần tài khoản warehouse. Bạn sẽ tạo các lớp, cố tình phá một lớp, và xem hợp đồng rebuild cứu bạn:
-
-```sql
--- duckdb medallion.db
--- 1. BRONZE: y như lúc đến, cộng metadata load. Để ý đơn 1002 bị trùng.
-CREATE TABLE bronze_orders_raw AS
-SELECT * FROM (VALUES
-  ('1001','C1','120.00','2026-03-01','shipped', DATE '2026-03-01'),
-  ('1002','C2','80.00', '2026-03-01','pending', DATE '2026-03-01'),
-  ('1002','C2','80.00', '2026-03-01','shipped', DATE '2026-03-02'),  -- cùng đơn, sự thật muộn hơn
-  ('1003','C1','45.50', '2026-03-02','shipped', DATE '2026-03-02')
-) AS t(order_id, customer_id, amount, order_date, status, _loaded_at);
-
-SELECT count(*) FROM bronze_orders_raw;          -- 4 dòng: bằng chứng, kể cả bản trùng
-
--- 2. SILVER: cast → dedup → cổng chất lượng
-CREATE TABLE silver_orders AS
-SELECT order_id, customer_id,
-       CAST(amount AS DECIMAL(10,2)) AS amount,   -- đã ép kiểu, không còn string
-       CAST(order_date AS DATE)      AS order_date,
-       status, _loaded_at
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY _loaded_at DESC) AS rn
-      FROM bronze_orders_raw) WHERE rn = 1;       -- giữ bản mới nhất mỗi key
-
-SELECT count(*) FROM silver_orders;               -- 3 dòng: một dòng mang một nghĩa
-SELECT status FROM silver_orders WHERE order_id = '1002';   -- shipped, không phải pending
-
--- cổng chất lượng: câu này phải trả về 0 dòng, nếu không pipeline phải fail
-SELECT * FROM silver_orders WHERE order_id IS NULL OR amount < 0;
-
--- 3. GOLD: định nghĩa business, viết đúng một lần
-CREATE TABLE gold_daily_revenue AS
-SELECT order_date, sum(amount) AS revenue, count(*) AS orders
-FROM silver_orders WHERE status = 'shipped'       -- "doanh thu" nghĩa là đã ship. Ở đây. Chỉ ở đây.
-GROUP BY order_date ORDER BY order_date;
-SELECT * FROM gold_daily_revenue;
-
--- 4. Hợp đồng rebuild: xoá sạch các lớp dẫn xuất, dựng lại từ bằng chứng
-DROP TABLE gold_daily_revenue; DROP TABLE silver_orders;
--- …rồi chạy lại bước 2 và 3 y nguyên. Cùng con số, không mất dữ liệu.
+```python
+# A bad deploy drops silver and gold. Rebuild both from bronze.
+db.executescript("DROP TABLE silver_orders; DROP TABLE gold_daily_revenue;")
+build_silver()
+build_gold()
+for t in ("bronze_orders", "silver_orders", "gold_daily_revenue"):
+    print(f"{t:20} {db.execute(f'SELECT count(*) FROM {t}').fetchone()[0]} rows")
+show("SELECT * FROM gold_daily_revenue ORDER BY order_date")
 ```
 
-Kết quả mong đợi: bronze giữ 4 dòng còn silver giữ 3 — cái window dedup chính là thứ biến "mọi thứ đã đến" thành "một dòng mang một nghĩa", và đơn 1002 hiện `shipped` vì lượt load muộn hơn thắng. Doanh thu ở gold chỉ đếm đơn đã ship, và mệnh đề `WHERE` đó chính là toàn bộ định nghĩa business sống ở đúng một chỗ. Rồi việc drop silver và gold chẳng tốn gì ngoài một lần chạy lại: đó là cột rebuild của bảng hợp đồng, được chứng minh chứ không phải được tuyên bố.
+**Output:**
+
+```text
+bronze_orders        5 rows
+silver_orders        3 rows
+gold_daily_revenue   2 rows
+   ('2026-03-01', 2, 200.0)
+   ('2026-03-02', 1, 45.5)
+```
+
+**Để ý:** số liệu y hệt bước 3. Chỉ cần giữ bronze cho an toàn. Các lớp phía trên đều tính ra từ bronze, nên bug ở silver chỉ tốn một lần chạy lại và không mất dòng nào.
+
+## Lỗi hay gặp: dashboard đọc thẳng bronze
+
+Có người cần biểu đồ doanh thu gấp nên query luôn bảng thô:
+
+```python
+show("""SELECT order_date, count(*), sum(CAST(amount AS REAL))
+        FROM bronze_orders WHERE status = 'shipped' GROUP BY order_date""")
+```
+
+**Output:**
+
+```text
+   ('2026-03-01', 3, 320.0)
+   ('2026-03-02', 1, 45.5)
+```
+
+Ngày 1/3 ra 320.0 thay vì 200.0, vì đơn 1001 bị cộng hai lần. **Cách sửa:** dashboard chỉ đọc gold. Bronze dành cho pipeline và debug.
+
+## Tóm tắt
+
+- Bronze giữ dữ liệu nhận được dưới dạng text, mỗi ngày load một partition. Chạy lại chỉ thay đúng lát của nó.
+- Silver ép kiểu và giữ bản mới nhất của mỗi key. Gold giữ mỗi quy tắc business ở một chỗ.
+- Silver và gold luôn dựng lại được từ bronze, nên bronze là lớp duy nhất phải bảo vệ.
+
+**Thử ngay:** đổi `ORDER BY _load_date DESC` thành `ASC` trong `build_silver()`. Đoán trước trạng thái của đơn 1002 và doanh thu ngày 1/3, rồi chạy để kiểm tra.
 
 ## Tự kiểm tra
 
-1. Đồng nghiệp sửa một mã quốc gia viết sai ngay lúc load vào bronze. Vì sao đây là vấn đề, và cú sửa đó thuộc về đâu?
-2. Incremental model của bạn dùng `WHERE _loaded_at > (SELECT max(_loaded_at) FROM this)`. Nó mời gọi hai chế độ hỏng nào, và cách giảm thiểu chuẩn cho từng cái là gì?
-3. Dashboard của marketing hiện doanh thu khác của finance. Cả hai đều query warehouse. Sai ở đâu về mặt kiến trúc?
+1. Một đồng nghiệp sửa mã khách hàng bị gõ sai ngay lúc nạp vào bronze. Vì sao làm vậy là không ổn?
+2. Đêm 2 được retry khi `DELETE` đã chạy nhưng `INSERT` chưa xong. Sau đó bronze chứa gì?
 
 <details><summary>Xem đáp án</summary>
 
-1. Nó tiêu huỷ bằng chứng. Khi một con số ở gold sau này trông sai, bronze là cách duy nhất để biết source gửi dữ liệu hỏng hay một transform làm hỏng nó — và một cú sửa "có thiện chí" ở bronze khiến câu hỏi đó không còn trả lời được. Cú sửa thuộc về silver, nơi làm sạch là nhiệm vụ đã khai báo của lớp.
-2. Dữ liệu đến muộn (dòng đáp sau khi watermark đã vượt qua timestamp của nó sẽ không bao giờ được lấy — giảm thiểu bằng lookback xử lý lại N ngày đuôi một cách idempotent), và drift (trạng thái incremental lệch dần khỏi thứ full rebuild tạo ra — giảm thiểu bằng full refresh định kỳ làm dây bẫy).
-3. Một quy tắc business được định nghĩa bên ngoài gold. Mỗi BI tool tự cài "doanh thu" theo cách riêng, nên platform có hai đáp án và không có chủ. Cách sửa là một định nghĩa ở gold (hoặc semantic layer), cả hai dashboard cùng tham chiếu.
+1. Bronze là bằng chứng. Khi số ở gold trông sai, bronze cho biết nguồn gửi sai hay code của mình sai. Việc sửa thuộc về silver, nơi làm sạch là nhiệm vụ chính.
+2. Đúng 3 dòng của đêm 2. Lần retry xoá hết những gì đang nằm trong lát `2026-03-02`, dù đang ghi dở, rồi insert lại cả batch.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** cách đặt tên model (`stg_`, `int_`, `fct_`) và quality gate chặn pipeline sẽ có bài riêng ở phần sau. Incremental model kèm lookback cho dữ liệu đến muộn cũng vậy.
 
-- Lớp là hợp đồng: bronze = bằng chứng (không bao giờ rebuild), silver = nhà máy sản xuất niềm tin, gold = định nghĩa business với đúng một mái nhà.
-- Partition bronze theo ngày load — nó đồng thời là key idempotency, máy tăng tốc query, và van khống chế chi phí.
-- Kinh điển của silver: cast → dedup (pattern window) → conform (SCD) → cổng chất lượng; đặt tên model sao cho nhìn tên thấy lớp.
-- Incremental là tối ưu trên nền thiết kế full-rebuild idempotent — kèm lookback cho dữ liệu muộn và full refresh định kỳ làm dây bẫy drift.
-
-*Tiếp theo — Phần 6: ETL vs ELT: xây batch pipeline đáng tin.*
+*Tiếp theo — Phần 6: ETL vs ELT: mỗi đêm chỉ chép phần đã thay đổi.*

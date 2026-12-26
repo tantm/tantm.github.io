@@ -99,4 +99,4 @@ Expected results: the catalog query produces the same table a wiki page would, e
 - PII at the border: classify on entry, minimize at bronze, mask by role in the engine, and design deletion as a feature — the interior stays boring.
 - The DE DevOps slice: containerized pipelines, CI with data tests as blocking gates, IaC for the substrate, and honest dev/prod data environments — climb the governance ladder when questions hurt, not before.
 
-*Next up — Part 14: Thinking Like a Senior Data Engineer — the series finale.*
+*Next up — Part 14: Thinking Like a Senior Data Engineer.*

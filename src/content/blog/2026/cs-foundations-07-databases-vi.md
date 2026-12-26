@@ -1,6 +1,6 @@
 ---
-title: 'Database: 20% kiến thức gánh 80% công việc'
-description: 'Vì sao relational model mãi không chịu chết, index thật sự tìm dòng của bạn thế nào, transaction hứa gì kèm chữ nhỏ, và đọc query plan đầu tiên.'
+title: 'Database: một index biến query chậm thành query nhanh'
+description: 'Tìm khách hàng theo email trong 100.000 dòng. Đọc query plan, thêm một index, thấy SCAN đổi thành SEARCH và 2,9 ms còn 0,002 ms. Sau đó xem một thay đổi nhỏ làm index mất tác dụng mà không báo lỗi.'
 date: 2026-08-01
 category: Developer
 tags: [cs-foundations, database, sql]
@@ -9,130 +9,190 @@ translationKey: cs-foundations-07
 series: cs-foundations
 cover: images/s01-p07-hero.png
 part: 7
+runnable: true
 ---
 
-Mọi ứng dụng bạn từng chạm vào, tận lõi, là một bộ trang phục cầu kỳ khoác lên một database. Trạng thái của business — ai đã trả tiền, ai đã đăng ký, kho còn gì — sống ở đó; mọi thứ khác đều dựng lại được. Phần này là 20% kiến thức database bền vững: bản hợp đồng thật của relational model, index như một sự thật vật lý, transaction như lời hứa kèm chữ nhỏ, và query plan — database tự giải thích chính nó cho bạn.
+Trang đăng nhập cần tìm một khách hàng theo email. Bảng có 100.000 khách mà không có index thì lần đăng nhập nào cũng đọc hết cả bảng. Bài này hỏi database vì sao query chậm, sửa bằng một index, rồi chỉ ra lỗi hay gặp làm hỏng cách sửa đó. Yêu cầu: biết Python và SQL cơ bản.
 
-## Bạn sẽ học được gì
+## Bạn sẽ dựng được gì
 
-- Giải thích được vì sao relational model sống dai hơn mọi chu kỳ "SQL chết rồi".
-- Suy luận về index bằng con mắt vật lý: vì sao thứ tự cột quan trọng và cái gì giết index trong im lặng.
-- Đọc execution plan đủ để biết index có đang được dùng hay không.
-- Tính cỡ connection pool bằng số học thay vì bằng hy vọng.
+Output ở cuối bước 3: cùng một query, cùng một kết quả. Plan đổi từ `SCAN` sang `SEARCH`, mỗi lần tra nhanh hơn hơn 1.000 lần.
 
-**Cần biết trước:** Phần 3 (hash map, B-tree) có ích nhưng không bắt buộc. Giả định bạn biết SQL cơ bản.
-
-## 1. Vì sao relational model mãi không chịu chết
-
-Năm mươi tuổi và vẫn là mặc định, vì hai lý do không phải hoài niệm:
-
-- **Query khai báo.** SQL nói *cái gì* bạn muốn; optimizer của database quyết *bằng cách nào* — đường truy cập nào, thứ tự join nào, index nào. Bạn đang uỷ quyền cho một planner có năm mươi năm engineering đứng sau (đây cũng là lý do phân tích Big-O trên code của chính bạn, Phần 4, hầu như không áp vào SQL — cái plan, không phải câu chữ query, quyết định khối lượng việc).
-- **Constraint là lời đảm bảo.** Primary key, foreign key, `NOT NULL`, `UNIQUE` — schema *từ chối* dữ liệu xấu ngay cửa. Constraint là bài test rẻ nhất bạn từng viết: chạy trên mọi cú ghi, mãi mãi, và không thể bị bỏ qua lúc vội (ý type-ở-biên-giới của S02-P03, được chính engine enforce).
-
-NoSQL không giết được điều này; nó khoét các ngách nơi trade-off khác đi (S04-P06 tuần tới). Mặc định vẫn thế: **phân vân thì chọn relational.**
-
-## 2. Index, nhìn bằng con mắt vật lý
-
-Phần 3 giới thiệu B-tree; đây là trực giác làm việc cần giữ. Không index, `WHERE email = 'x'` đọc *mọi dòng* — full scan, tuyến tính theo cỡ bảng (thói quen Phần 4: chuyện gì xảy ra ở 100×?). Có index trên `email`, database đi bộ trên một cái cây bè và nông: ba bốn lần đọc page thay vì một triệu.
-
-Phần chữ nhỏ biến điều này từ trivia thành kỹ năng:
-
-- **Index không miễn phí.** Mỗi cú ghi phải cập nhật mọi index — bảng thừa index khiến insert bò. Index theo thứ bạn *query*, đừng index tất cả.
-- **Thứ tự cột là bản hợp đồng**: index trên `(customer_id, created_at)` phục vụ "đơn gần đây của khách này" tuyệt đẹp, và *vô dụng* cho query chỉ lọc `created_at` (cây được sắp theo customer trước — dải băng của Phần 3, đi từ đầu sai).
-- **Hàm phá index**: `WHERE lower(email) = 'x'` không dùng được index thường trên `email` — giá trị lưu trong cây đâu có lowercase. Hoặc index theo biểu thức, hoặc lưu đã chuẩn hoá (ý "sargability" mà SQL Mastery sẽ luyện kỹ).
-- Trang phục của database cho vụ này: primary key tự động có index; foreign key thường *không* — cú join chậm bất ngờ kinh điển.
-
-## 3. Transaction: lời hứa và phần chữ nhỏ
-
-Transaction gói các cú ghi thành được-ăn-cả-ngã-về-không (ví dụ Phần 2: tiền rời tài khoản này *và* đến tài khoản kia). ACID, giải mã thật thà:
-
-- **A**tomicity — tất cả hoặc không gì, kể cả xuyên qua một cú crash.
-- **C**onsistency — constraint đúng trước và sau.
-- **D**urability — đã commit nghĩa là *nằm trên disk*, sống sót mất điện (thế giới fsync của Phần 5).
-- **I**solation — phần chữ nhỏ. Cách ly tuyệt đối ("như thể các transaction chạy lần lượt") rất đắt, nên database mặc định ở mức yếu hơn, và các transaction đồng thời có thể nhìn thấy thế giới của nhau theo những cách gây bất ngờ.
-
-Một luật làm việc chặn được đa số bug đồng thời mà không cần học thuộc các isolation level: **biến kiểm-tra-rồi-ghi thành nguyên tử**. `SELECT balance` rồi `UPDATE` trong code app là một cuộc đua (hai request cùng đọc 100, cùng duyệt lệnh rút 100 — race condition của Phần 8, mặc áo database). Dạng nguyên tử đẩy phép kiểm vào chính cú ghi:
-
-```sql
-UPDATE accounts SET balance = balance - 100
-WHERE id = 42 AND balance >= 100;   -- 0 dòng được update = không đủ số dư
+```text
+rows: 100000
+2.918 ms per lookup -> (99999, 'user99999@shop.test', 'Can Tho')
+plan: SCAN customers
+plan: SEARCH customers USING INDEX idx_email (email=?)
+0.002 ms per lookup -> (99999, 'user99999@shop.test', 'Can Tho')
 ```
 
-Một câu lệnh, engine enforce, không đua. Học thêm `SELECT ... FOR UPDATE` cho các ca nhiều bước; chỉ đụng tới chỉnh isolation level khi hai món kia đã cạn.
+## Năm thuật ngữ cần biết
 
-## 4. Query plan: database tự giải thích
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **Full table scan** | Database đọc từng dòng trong bảng và kiểm tra lần lượt. |
+| **Index** | Một bản sao đã sắp xếp của một cột, kèm con trỏ về từng dòng gốc. |
+| **B-tree** | Dạng cây dùng để lưu index: chỉ cần đọc vài page là tới được giá trị bất kỳ. |
+| **Query plan** | Cách database quyết định chạy một query. Xem bằng `EXPLAIN QUERY PLAN`. |
+| **Expression index** | Index trên một giá trị tính ra, ví dụ `lower(email)`. |
 
-`EXPLAIN` (và `EXPLAIN ANALYZE` để chạy thật) in ra chiến lược optimizer đã chọn. Ngày đầu không cần đọc hiểu từng node — ba cú liếc đã lấy 80% giá trị:
+## 1. Đo thời gian tra cứu khi chưa có index
 
-```sql
-EXPLAIN ANALYZE
-SELECT * FROM orders WHERE customer_id = 42 ORDER BY created_at DESC LIMIT 10;
--- Tìm:
---   "Index Scan using idx_orders_customer"  ← tốt: cú đi bộ trên cây
---   "Seq Scan on orders"                    ← đọc cả bảng; bảng bé thì kệ, bảng to là sự cố
---   rows=1063 (actual rows=2)               ← ước lượng lệch xa thực tế → statistics cũ, plan tồi
+**Input.** Bảng `customers` có 100.000 dòng. Một nửa số email được gõ có chữ hoa:
+
+| id | email | city |
+|---|---|---|
+| 1 | user1@shop.test | Da Nang |
+| 2 | User2@Shop.test | Hue |
+| 3 | user3@shop.test | Can Tho |
+| … | … | … |
+| 99999 | user99999@shop.test | Can Tho |
+
+**Code.** Lưu thành file `index_lab.py`. Hàm `timed()` chạy query 100 lần rồi in thời gian trung bình.
+
+```python
+import sqlite3, time
+
+db = sqlite3.connect(":memory:")
+db.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT, city TEXT)")
+cities = ["Hanoi", "Da Nang", "Hue", "Can Tho"]
+db.executemany(
+    "INSERT INTO customers VALUES (?, ?, ?)",
+    [(i, f"user{i}@shop.test" if i % 2 else f"User{i}@Shop.test", cities[i % 4])
+     for i in range(1, 100_001)],
+)
+
+def timed(sql, arg, runs=100):
+    start = time.perf_counter()
+    for _ in range(runs):
+        row = db.execute(sql, (arg,)).fetchone()
+    ms = (time.perf_counter() - start) * 1000 / runs
+    print(f"{ms:.3f} ms per lookup -> {row}")
+
+LOOKUP = "SELECT * FROM customers WHERE email = ?"
+print("rows:", db.execute("SELECT count(*) FROM customers").fetchone()[0])
+timed(LOOKUP, "user99999@shop.test")
 ```
 
-Vòng lặp debug cho "query này chậm" vì thế thuần cơ học: EXPLAIN → phát hiện Seq Scan trên bảng to → kiểm xem index có tồn tại và *dùng được* không (thứ tự cột? hàm bọc cột?) → sửa → EXPLAIN lại. Cái vòng nhỏ này, chạy vài chục lần, chính là cách trực giác database được xây nên.
+**Output:**
 
-## 5. Connection là file descriptor có cảm xúc
-
-Một ghi chú hệ thống cứu được sự cố thật: connection database đắt ở *cả hai* đầu (fd của Phần 5 ở phía bạn, memory và process state ở phía nó — và Postgres có trần cứng `max_connections`). Từ đó sinh pattern phổ quát: **connection pool** — một nhóm nhỏ connection sống lâu, mượn rồi trả. Cú outage kinh điển mà điều này giải thích: autoscale bung 40 app instance × 20 connection mỗi con = database từ chối connection thứ 801, và cái alert "database sập" thực ra là một bài toán số học.
-
-## Thực hành (25 phút — làm index hiện ra trong plan, rồi giết nó)
-
-SQLite là đủ (`sqlite3 lab.db`) — output plan gọn hơn Postgres nhưng bài học y hệt. Mỗi bước kết thúc bằng một khác biệt quan sát được:
-
-```sql
-CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INT, status TEXT, created_at TEXT, amount REAL);
-WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 200000)
-INSERT INTO orders SELECT n, n % 5000, CASE n % 3 WHEN 0 THEN 'shipped' ELSE 'pending' END,
-       date('2026-01-01', '+' || (n % 365) || ' days'), (n % 100) * 1.5 FROM seq;
-
--- 1. Chưa có index: database nói SCAN
-.timer on
-EXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 42;
-SELECT count(*) FROM orders WHERE customer_id = 42;
-
--- 2. Dựng index rồi hỏi lại: SEARCH ... USING INDEX
-CREATE INDEX idx_cust ON orders(customer_id);
-EXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 42;
-SELECT count(*) FROM orders WHERE customer_id = 42;      -- cùng đáp án, khác vật lý
-
--- 3. Giết index bằng một hàm bọc quanh cột — sai lầm production kinh điển
-EXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id + 0 = 42;       -- SCAN trở lại
-EXPLAIN QUERY PLAN SELECT * FROM orders WHERE substr(created_at,1,7) = '2026-03';  -- SCAN
-
--- 4. THỨ TỰ cột trong composite index không phải chuyện trang trí
-CREATE INDEX idx_status_date ON orders(status, created_at);
-EXPLAIN QUERY PLAN SELECT * FROM orders WHERE status = 'shipped' AND created_at > '2026-06-01';  -- dùng được
-EXPLAIN QUERY PLAN SELECT * FROM orders WHERE created_at > '2026-06-01';   -- không: sai tiền tố
-
--- 5. Foreign key KHÔNG tặng bạn index (nhiều database, cùng cái bẫy)
-EXPLAIN QUERY PLAN SELECT * FROM orders WHERE amount > 140;                -- SCAN: không ai index nó
+```text
+rows: 100000
+2.918 ms per lookup -> (99999, 'user99999@shop.test', 'Can Tho')
 ```
 
-Kết quả mong đợi: bước 1 nói SCAN và tốn thời gian đo được trên 200.000 dòng; bước 2 nói SEARCH và trả về gần như tức thì — *chữ trong plan đổi* mới là tín hiệu bạn đang học đọc, không phải con số thời gian. Bước 3 và 4 mới là phần quan trọng: bọc cột trong một hàm là rơi thẳng về quét toàn bảng dù index vẫn còn đó, và composite index chỉ phục vụ những query dùng tới cột dẫn đầu của nó. Chính điểm cuối là lý do câu "bảng đó có index rồi mà" không bao giờ là câu trả lời cho một query chậm.
+**Để ý:** mất khoảng 3 ms để tìm một dòng. Máy bạn sẽ ra số khác, nhưng con số này tăng theo kích thước bảng. Bảng 10 triệu dòng thì mỗi lần đăng nhập tốn cỡ 300 ms.
+
+## 2. Hỏi database vì sao chậm: SCAN
+
+**Code.** Thêm hàm `plan()` vào cuối `index_lab.py`:
+
+```python
+def plan(sql):
+    for row in db.execute("EXPLAIN QUERY PLAN " + sql, ("x",)):
+        print("plan:", row[3])
+
+plan(LOOKUP)
+```
+
+**Output:**
+
+```text
+plan: SCAN customers
+```
+
+**Để ý:** `SCAN customers` nghĩa là full table scan. Database không có đường nào nhanh hơn, nên phải so email của đủ 100.000 dòng.
+
+## 3. Thêm index: SEARCH
+
+Index lưu mọi email theo thứ tự đã sắp xếp. Database đi xuống theo cây thay vì đọc cả bảng:
+
+```mermaid
+flowchart LR
+  Q["WHERE email = 'user99999@shop.test'"]
+  Q -- "không có index: SCAN" --> S["đọc dòng 1, dòng 2 … dòng 100.000<br/>1 kết quả · 2,918 ms"]
+  Q -- "idx_email: SEARCH" --> I["B-tree: root → page giữa → leaf<br/>'user99999@shop.test' → rowid 99999<br/>vài page · 0,002 ms"]
+```
+
+**Code.** Thêm:
+
+```python
+db.execute("CREATE INDEX idx_email ON customers(email)")
+plan(LOOKUP)
+timed(LOOKUP, "user99999@shop.test")
+```
+
+**Output:**
+
+```text
+plan: SEARCH customers USING INDEX idx_email (email=?)
+0.002 ms per lookup -> (99999, 'user99999@shop.test', 'Can Tho')
+```
+
+**Để ý:** plan giờ ghi rõ tên index và cột được dùng: `(email=?)`. Dòng trả về vẫn y hệt, chỉ có đường đi tới nó là khác.
+
+## Lỗi hay gặp: bọc hàm quanh cột đã có index
+
+Đăng nhập phải không phân biệt hoa thường, nên có người sửa query thành `lower(email) = ?`. Index vẫn còn đó, nhưng database không dùng được nữa:
+
+```mermaid
+flowchart LR
+  Q1["WHERE email = ?"] -- "khớp giá trị đã lưu → SEARCH" --> I["idx_email lưu<br/>'User99998@Shop.test'<br/>'user99999@shop.test'"]
+  Q2["WHERE lower(email) = ?"] -- "index không có giá trị lower() → SCAN 100.000 dòng" --> T[(customers)]
+```
+
+```python
+# Login must ignore case, so someone "cleans up" the WHERE clause
+LOWER = "SELECT * FROM customers WHERE lower(email) = ?"
+plan(LOWER)
+timed(LOWER, "user99998@shop.test")
+```
+
+**Output:**
+
+```text
+plan: SCAN customers
+7.414 ms per lookup -> (99998, 'User99998@Shop.test', 'Hue')
+```
+
+**Để ý:** plan quay về `SCAN`, còn chậm hơn cả lúc chưa có index (7,4 ms so với 2,9 ms). Lý do: giờ `lower()` phải chạy trên từng dòng.
+
+**Cách sửa:** tạo index trên đúng biểu thức mà query dùng.
+
+```python
+# Fix: index the expression the query actually uses
+db.execute("CREATE INDEX idx_email_lower ON customers(lower(email))")
+plan(LOWER)
+timed(LOWER, "user99998@shop.test")
+```
+
+```text
+plan: SEARCH customers USING INDEX idx_email_lower (<expr>=?)
+0.002 ms per lookup -> (99998, 'User99998@Shop.test', 'Hue')
+```
+
+Cách khác là chuyển email về chữ thường ngay lúc lưu, rồi giữ nguyên query `email = ?`.
+
+## Tóm tắt
+
+- Query chậm thì chạy `EXPLAIN QUERY PLAN` trước. Thủ phạm thường gặp là `SCAN` trên bảng lớn.
+- Index trên cột dùng để lọc biến `SCAN` thành `SEARCH`: đọc vài page thay vì đọc mọi dòng.
+- Bọc hàm quanh cột thì index thường không thấy cột đó nữa. Hãy index biểu thức, hoặc làm sạch dữ liệu lúc lưu.
+
+**Thử ngay:** đoán plan của `SELECT * FROM customers WHERE city = ?`. Sau đó thêm `plan(...)` cho query này để kiểm tra.
 
 ## Tự kiểm tra
 
-1. Một query trên cột đã index bỗng chạy chậm sau khi ai đó "dọn dẹp" mệnh đề WHERE. Bạn tìm gì trước tiên?
-2. Bạn có `INDEX(status, created_at)`. Trong ba trường hợp sau, cái nào dùng được nó: lọc theo mình status, mình created_at, hay cả hai?
-3. Service của bạn chạy 20 instance, mỗi cái pool 50 connection, đánh vào một database cho phép 500. Chuyện gì xảy ra, và phép tính lẽ ra bạn phải làm là gì?
+1. Bạn tra một email không tồn tại. Khi chưa có index, database phải đọc bao nhiêu dòng?
+2. Query dùng `WHERE trim(email) = ?`. `idx_email` có giúp được không?
 
 <details><summary>Xem đáp án</summary>
 
-1. Một hàm hay biểu thức bọc quanh cột đã index — `LOWER(email) = …`, `substr(created_at,1,7) = …`, `col + 0 = …`. Index nằm trên giá trị của cột, không nằm trên kết quả của hàm áp lên nó, nên database rơi về quét. Sửa bằng cách viết lại điều kiện (so sánh khoảng thay cho `substr`) hoặc thêm expression index.
-2. Mình status: được, đó là cột dẫn đầu. Cả hai: được, đúng thứ index này sinh ra để phục vụ. Mình created_at: không — composite index sắp xếp theo cột đầu tiên, nên query không ràng buộc `status` thì không tận dụng được thứ tự đó, hệt như bạn không tra nổi một cái tên trong danh bạ khi chỉ biết tên lót.
-3. 20 × 50 = 1.000 connection đòi hỏi trên giới hạn 500, nên các instance bắt đầu fail khi kết nối lúc tải cao — và nó trông như "database sập" trong khi database vẫn khoẻ. Phép tính là số instance × cỡ pool ≤ max connection, chừa dư cho migration, phiên admin và job nền; cách sửa là giảm pool mỗi instance hoặc đặt một connection proxy.
+1. Cả 100.000 dòng. Scan không dừng sớm được, vì dòng khớp có thể nằm ở cuối bảng. Có index thì tra trượt cũng nhanh như tra trúng.
+2. Không. Plan in ra `SCAN customers`, cùng lý do với `lower()`. Hãy trim email trước khi lưu, hoặc tạo index trên `trim(email)`.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** các bài sau sẽ nói về index nhiều cột (thứ tự cột quan trọng ra sao) và cái giá mỗi index bắt mọi lệnh insert phải trả. Transaction, isolation level và connection pool cũng có bài riêng.
 
-- Relational trường tồn vì SQL khai báo (optimizer lo phần Big-O) và constraint là bài test không thể bỏ qua.
-- Index là vật lý: thứ tự cột quan trọng, hàm phá nó, mỗi cú ghi trả giá cho nó, và foreign key không được tặng kèm index.
-- Chữ nhỏ của ACID là isolation — né đa số bằng cách gói kiểm-tra-rồi-ghi vào một câu lệnh nguyên tử.
-- `EXPLAIN` chạy thành vòng lặp xây trực giác: săn Seq Scan trên bảng to và khoảng lệch ước-lượng-vs-thực-tế; pool connection trước khi autoscale làm hộ bạn phép nhân.
-
-*Tiếp theo — Phần 8: Concurrency không nước mắt.*
+*Tiếp theo — Phần 8: Concurrency: bán 5 món, bộ đếm chỉ ghi 1.*

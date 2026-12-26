@@ -1,6 +1,6 @@
 ---
 title: 'Bản đồ các kiến trúc Data Platform'
-description: 'Không có kiến trúc data platform "tốt nhất" — chỉ có kiến trúc khớp ràng buộc của bạn. Năm trục quyết định, và bản đồ mọi trường phái series này sẽ đi qua.'
+description: 'Chọn kiến trúc data platform từ năm con số: lượng dữ liệu, độ tươi, tải query, quy mô team và ngân sách. Một chuỗi tiệm bánh hư cấu, một script chấm điểm 40 dòng có output thật, và bản đồ 14 phần của series.'
 date: 2026-07-28
 category: Architecture
 tags: [dp-architectures, data-platform, architecture, data-engineer]
@@ -11,118 +11,252 @@ part: 1
 cover: images/dp-arch-map.png
 ---
 
-Hỏi năm architect thiết kế "một data platform" và bạn sẽ nhận năm sơ đồ khác nhau — và, khó chịu thay, cả năm đều có thể đúng. Data platform cho một startup 10 người, một chuỗi bán lẻ 500 cửa hàng, và một ngân hàng chịu kiểm soát là ba cỗ máy khác nhau tình cờ trùng tên.
+Không có kiến trúc data platform nào đúng cho mọi công ty, chỉ có kiến trúc khớp với con số của bạn. Bài này biến năm con số của một công ty thành bảng quyết định. Các phần sau của series đều dùng lại bảng này. Yêu cầu: biết Python cơ bản.
 
-Series này là chuyến tham quan có dẫn đường qua các trường phái kiến trúc lớn — warehouse, lakehouse, streaming, mesh, small data, multi-tenant, và hơn nữa — với một câu hỏi lặp đi lặp lại không khoan nhượng: **dưới ràng buộc nào thì bản thiết kế này thắng?**
+## Bạn sẽ dựng được gì
 
-![Bản đồ các kiến trúc Data Platform](images/dp-arch-map.png)
+Một script so sáu trường phái kiến trúc với một công ty hư cấu: chuỗi 40 tiệm bánh. Dòng cuối là kiến trúc được chọn.
 
-## Bạn sẽ học được gì
+```text
+option                   scale fresh query  team  cost  verdict
+Small data (P8)             ok    ok    ok    ok    ok  pass
+Classic warehouse (P2)      ok    ok    ok    ok    ok  pass
+Lakehouse (P3)              ok    ok    ok    NO    NO  out
+…
+pick: Small data (P8)
+```
 
-- Lập luận được vì sao không có kiến trúc dữ liệu "tốt nhất" — chỉ có hợp và lệch.
-- Chấm điểm bất kỳ use case nào trên 5 trục thật sự quyết định kiến trúc.
-- Nắm bản đồ 14 kiến trúc mà series này phủ.
-- Thấy một bài toán có ba đáp án đều đúng cho ba khách hàng khác nhau.
+## Bốn thuật ngữ cần biết
 
-**Cần biết trước:** có Lộ trình Data Engineer (S02) là lợi thế lớn — series này chọn giữa những thứ S02 dạy bạn xây.
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **Trường phái kiến trúc** | Một họ thiết kế, ví dụ warehouse, lakehouse, streaming. |
+| **Freshness (độ tươi)** | Dữ liệu mới nhất trên báo cáo được phép cũ tới đâu: một ngày, một giờ, một phút. |
+| **Hard limit** | Con số thiết kế không vượt qua được, ví dụ "cần ít nhất 3 engineer". |
+| **Bảng quyết định** | Mỗi phương án một dòng, mỗi giới hạn một cột, mỗi ô ghi `ok` hoặc `NO`. |
 
-## 1. Tiền đề khó chịu: không có "tốt nhất"
+## 1. Viết công ty ra thành các con số
 
-Các cuộc tranh luận kiến trúc nghe như tranh luận công nghệ ("lakehouse vs warehouse!") nhưng thực ra là **tranh luận về ràng buộc**. Mỗi trường phái trên bản đồ đều được phát minh bởi ai đó mà ràng buộc của họ khiến trường phái trước đó trở nên đau đớn:
+**Input.** Chuỗi tiệm bánh, theo lời ban quản lý:
 
-- Data lake ra đời vì warehouse không chứa nổi dữ liệu rẻ, bừa, phi cấu trúc.
-- Lakehouse ra đời vì lake biến thành đầm lầy không ai dám tin.
-- Kappa ra đời vì nuôi hai đường code của Lambda quá mệt.
-- Data mesh ra đời vì một team trung tâm thành nút cổ chai của tất cả.
-- Và phong trào phản đề "small data" ra đời vì đa số công ty ôm hết những thứ trên trong khi toàn bộ lịch sử dữ liệu của họ vẫn nằm gọn trên một con server to.
+| Câu hỏi | Trả lời |
+|---|---|
+| Có bao nhiêu dữ liệu? | 0,3 TB lịch sử, mỗi năm thêm khoảng 0,2 TB |
+| Báo cáo cần tươi tới đâu? | Doanh số và tồn kho cập nhật theo giờ là đủ |
+| Ai chạy query? | 25 nhân viên xem dashboard, cùng lúc khoảng 10 người |
+| Ai vận hành? | 2 engineer, một team |
+| Ngân sách? | 2.000 USD mỗi tháng |
 
-Không phát minh nào xoá phát minh trước. **Chúng xếp chồng.** Việc của bạn không phải chọn cái mới nhất — mà chọn cái có nỗi-đau-khai-sinh khớp với nỗi đau hiện tại của bạn.
+**Code.** Lưu thành file `pick.py`:
 
-## 2. Năm trục thật sự quyết định
+```python
+# The numbers of one fictional company: a 40-shop bakery chain
+company = {
+    "data_tb_now": 0.3,        # all history so far
+    "growth_tb_year": 0.2,     # new data per year
+    "freshness_min": 60,       # most urgent report may be this many minutes old
+    "queries_at_once": 10,     # peak: 25 staff on dashboards, ~10 at once
+    "engineers": 2,            # people who will run the platform
+    "domain_teams": 1,         # teams that would own their own data
+    "budget_usd_month": 2000,  # monthly running cost the company accepts
+}
 
-Trước mọi sơ đồ, hãy chấm điểm tình huống của bạn trên năm trục. Mọi khuyến nghị trong series đều truy về chúng:
+def summary(c, years=3):
+    tb = c["data_tb_now"] + c["growth_tb_year"] * years
+    print(f"in {years} years: {tb:.1f} TB | fresh <= {c['freshness_min']} min | "
+          f"{c['queries_at_once']} queries at once | {c['engineers']} engineers | "
+          f"${c['budget_usd_month']}/month")
+    return tb
 
-| Trục | Câu hỏi | Vì sao nó thống trị |
-|---|---|---|
-| **Scale** | GB, TB hay PB — và tăng nhanh cỡ nào? | Dưới ~1 TB, gần như mọi thứ đều chạy; trên đó, vật lý bắt đầu bỏ phiếu |
-| **Latency** | Quyết định theo tháng, phút, hay mili-giây? | Real-time đắt gấp ~10 lần batch về vận hành — chỉ trả tiền nếu business hành động theo nó |
-| **Team** | 1 engineer, một team, hay nhiều domain team? | Kiến trúc có yêu cầu quân số; mesh với 3 engineer là một bức vẽ, không phải platform |
-| **Budget** | Mỗi tháng chịu chi bao nhiêu để vận hành? | Cost là đầu vào kiến trúc, không phải chuyện tính sau (Phần 12 dành trọn cho nó) |
-| **Compliance** | PII? Residency? Audit? Cơ quan quản lý? | Một câu "dữ liệu phải ở on-prem" lật cả bản đồ (Phần 10) |
+summary(company)
+```
 
-Viết năm câu trả lời của bạn ra ngay — nghiêm túc đấy, vào một tờ note. Mỗi phần của series sẽ kết bằng việc chỉ ra câu trả lời nào hướng về, hay tránh xa, kiến trúc đó.
+**Output:**
 
-## 3. Bản đồ
+```text
+in 3 years: 0.9 TB | fresh <= 60 min | 10 queries at once | 2 engineers | $2000/month
+```
+
+**Để ý:** dung lượng tính cho 3 năm tới. Dù vậy, 0,9 TB vẫn nằm gọn trên một server.
+
+## 2. Đem từng trường phái ra so với các con số
+
+**Input.** Mỗi trường phái có vài hard limit. Các giá trị bên dưới chỉ là ước lượng để minh hoạ, số đo thực tế sẽ khác. Phần riêng của từng trường phái sẽ giải thích con số.
+
+```mermaid
+flowchart LR
+  C["Tiệm bánh<br/>0,9 TB, 60 phút<br/>10 query, 2 engineer<br/>2000 USD/tháng"] --> S{"5 phép kiểm:<br/>scale, fresh, query,<br/>team, cost"}
+  S -- "đều ok" --> P["Small data 300 USD<br/>Classic warehouse 1500 USD"]
+  S -- "team NO: cần 3 tới 8 người<br/>cost NO: 2500 tới 8000 USD" --> O["Lakehouse, Streaming,<br/>Real-time OLAP, Data mesh"]
+  P -- "rẻ nhất = đơn giản nhất" --> W["chọn: Small data"]
+```
+
+**Code.** Thay dòng cuối `summary(company)` bằng đoạn sau:
+
+```python
+# Rule-of-thumb limits per school (illustrative, not benchmarks)
+#  name                      max_tb fresh_min max_queries min_eng min_teams usd_month
+options = [
+    ("Small data (P8)",             2,  15,      20,  1, 1,  300),
+    ("Classic warehouse (P2)",    100,  60,     200,  2, 1, 1500),
+    ("Lakehouse (P3)",          10000,  60,     200,  3, 1, 2500),
+    ("Streaming, Kappa (P4)",   10000,   1,     200,  4, 1, 4000),
+    ("Real-time OLAP (P5)",      1000,   0.1, 10000,  3, 1, 3000),
+    ("Data mesh (P7)",          10000,  60,    1000,  8, 4, 8000),
+]
+
+def decide(c):
+    tb = summary(c)
+    print(f"{'option':24}" + "".join(f"{h:>6}" for h in
+          ("scale", "fresh", "query", "team", "cost")) + "  verdict")
+    passing = []
+    for name, max_tb, fresh, max_q, eng, teams, usd in options:
+        checks = [tb <= max_tb,
+                  fresh <= c["freshness_min"],
+                  c["queries_at_once"] <= max_q,
+                  c["engineers"] >= eng and c["domain_teams"] >= teams,
+                  usd <= c["budget_usd_month"]]
+        if all(checks):
+            passing.append((usd, name))
+        marks = "".join(f"{'ok' if x else 'NO':>6}" for x in checks)
+        print(f"{name:24}{marks}  {'pass' if all(checks) else 'out'}")
+    # Among the options that pass, the cheapest is also the simplest to run
+    print("pick:", min(passing)[1] if passing else "nothing passes, change a number")
+
+decide(company)
+```
+
+**Output:**
+
+```text
+in 3 years: 0.9 TB | fresh <= 60 min | 10 queries at once | 2 engineers | $2000/month
+option                   scale fresh query  team  cost  verdict
+Small data (P8)             ok    ok    ok    ok    ok  pass
+Classic warehouse (P2)      ok    ok    ok    ok    ok  pass
+Lakehouse (P3)              ok    ok    ok    NO    NO  out
+Streaming, Kappa (P4)       ok    ok    ok    NO    NO  out
+Real-time OLAP (P5)         ok    ok    ok    NO    NO  out
+Data mesh (P7)              ok    ok    ok    NO    NO  out
+pick: Small data (P8)
+```
+
+**Để ý:** cột scale, fresh và query đều `ok` cho mọi trường phái. Thứ quyết định lựa chọn của tiệm bánh là quy mô team và ngân sách.
+
+## 3. Đổi một con số, lựa chọn đổi theo
+
+Giờ các quản lý cửa hàng muốn màn hình báo món đã bán hết **trong vòng 1 phút**.
+
+**Code.** Thêm vào cuối `pick.py`:
+
+```python
+# Shop managers ask: "show sold-out items within 1 minute"
+print()
+decide({**company, "freshness_min": 1})
+
+# The price of that minute: 2 more engineers and a bigger budget
+print()
+decide({**company, "freshness_min": 1, "engineers": 4, "budget_usd_month": 5000})
+```
+
+**Output** (đã cắt bảng đầu tiên của bước 2):
+
+```text
+…
+in 3 years: 0.9 TB | fresh <= 1 min | 10 queries at once | 2 engineers | $2000/month
+option                   scale fresh query  team  cost  verdict
+Small data (P8)             ok    NO    ok    ok    ok  out
+Classic warehouse (P2)      ok    NO    ok    ok    ok  out
+Lakehouse (P3)              ok    NO    ok    NO    NO  out
+Streaming, Kappa (P4)       ok    ok    ok    NO    NO  out
+Real-time OLAP (P5)         ok    ok    ok    NO    NO  out
+Data mesh (P7)              ok    NO    ok    NO    NO  out
+pick: nothing passes, change a number
+
+in 3 years: 0.9 TB | fresh <= 1 min | 10 queries at once | 4 engineers | $5000/month
+option                   scale fresh query  team  cost  verdict
+Small data (P8)             ok    NO    ok    ok    ok  out
+Classic warehouse (P2)      ok    NO    ok    ok    ok  out
+Lakehouse (P3)              ok    NO    ok    ok    ok  out
+Streaming, Kappa (P4)       ok    ok    ok    ok    ok  pass
+Real-time OLAP (P5)         ok    ok    ok    ok    ok  pass
+Data mesh (P7)              ok    NO    ok    NO    NO  out
+pick: Real-time OLAP (P5)
+```
+
+**Để ý:** "nothing passes" vẫn là một câu trả lời có ích. Nó cho ban quản lý thấy 1 phút đó tốn thêm 2 engineer và 3.000 USD mỗi tháng. Có giá rồi, họ mới cân nhắc được 15 phút có đủ không.
+
+## Lỗi hay gặp: chọn theo sức mạnh
+
+Lối tắt hay gặp: chọn trường phái chứa nhiều dữ liệu nhất, tươi nhất. Thêm đoạn này vào cuối `pick.py`:
+
+```python
+# Wrong: rank schools by power alone (biggest scale, then freshest data)
+name, max_tb, fresh, max_q, eng, teams, usd = max(options, key=lambda o: (o[1], -o[2]))
+print()
+print("best on paper:", name)
+print(f"it needs {eng} engineers and ${usd}/month, "
+      f"the bakery has {company['engineers']} and ${company['budget_usd_month']}")
+```
+
+**Output** (mấy dòng cuối):
+
+```text
+best on paper: Streaming, Kappa (P4)
+it needs 4 engineers and $4000/month, the bakery has 2 and $2000
+```
+
+**Cách sửa:** kiểm hard limit trước, sau đó lấy phương án rẻ nhất trong số qua được, đúng như `decide()` đang làm.
+
+## Bản đồ của series
+
+Mỗi phần đi sâu vào một trường phái và đưa nó qua đúng bảng này.
 
 ```mermaid
 flowchart TB
-    subgraph Foundational["Trường phái nền tảng"]
-        W["Classic Warehouse<br/><i>P2 — BI & reporting</i>"]
-        L["Lake & Lakehouse<br/><i>P3 — scale rẻ + đáng tin</i>"]
-    end
-    subgraph Latency["Theo latency"]
-        LK["Lambda vs Kappa<br/><i>P4 — streaming</i>"]
-        RT["Real-time OLAP<br/><i>P5 — serving dưới giây</i>"]
-        ED["Event-driven & CDC<br/><i>P6 — dữ liệu chuyển động</i>"]
-    end
-    subgraph Org["Theo tổ chức"]
-        M["Data Mesh<br/><i>P7 — nhiều domain team</i>"]
-        SD["Small Data<br/><i>P8 — đa số công ty</i>"]
-        MT["Multi-tenant<br/><i>P9 — một platform, nhiều khách</i>"]
-    end
-    subgraph Constraint["Theo ràng buộc"]
-        RG["Ngành có kiểm soát<br/><i>P10</i>"]
-        AI["AI-ready<br/><i>P11</i>"]
-        C["Cost / FinOps<br/><i>P12</i>"]
-        MG["Migration<br/><i>P13</i>"]
-    end
-    Foundational --> Latency --> Org --> Constraint --> D["Decision framework<br/><i>P14 — chọn của bạn</i>"]
+  N["Các con số của bạn"] --> F["Dữ liệu nằm ở đâu<br/>P2 warehouse, P3 lakehouse"]
+  N -- "cần tươi dưới 1 phút" --> L["P4 streaming, P5 real-time OLAP<br/>P6 CDC"]
+  N -- "từ 4 domain team, hoặc dưới 2 TB,<br/>hoặc nhiều khách hàng tenant" --> O["P7 mesh, P8 small data<br/>P9 multi-tenant"]
+  N -- "cơ quan quản lý, dùng cho AI,<br/>trần chi phí, hệ thống legacy" --> X["P10 có kiểm soát, P11 sẵn sàng AI<br/>P12 chi phí, P13 migration"]
+  F & L & O & X --> D["P14 decision framework"]
 ```
 
-Bốn nhóm, một điểm kết. Nhóm **nền tảng** trả lời "dữ liệu sống ở đâu, hình thù thế nào". Nhóm **theo latency** tồn tại vì có người nói "dữ liệu hôm qua là quá cũ". Nhóm **theo tổ chức** tồn tại vì kiến trúc phải khớp hình dạng công ty (định luật Conway không tha cho data team). Nhóm **theo ràng buộc** là các lớp phủ — quy định, độ sẵn sàng AI, chi phí, và nghệ thuật di cư giữa tất cả những thứ trên mà không đánh rơi business.
+| Phần | Tiêu đề | Bạn nhận được gì |
+|---|---|---|
+| 1 | Bản đồ các kiến trúc Data Platform | Bảng quyết định trong bài này |
+| 2 | Data Warehouse cổ điển, vẫn chưa bị hạ bệ | Khi nào một warehouse là đủ cho BI |
+| 3 | Lake, Warehouse, Lakehouse: cuộc hội tụ | Lưu trữ rẻ, quy mô lớn, vẫn tin được |
+| 4 | Lambda vs Kappa: kiến trúc batch & streaming | Một hay hai luồng code cho dữ liệu tươi |
+| 5 | Real-time analytics: tầng OLAP serving | Query dưới một giây cho nhiều người dùng |
+| 6 | Data hướng sự kiện: CDC & Outbox | Chép thay đổi ngay khi nó xảy ra |
+| 7 | Data Mesh: lời hứa, cái giá, thực tế | Khi nào domain team nên tự giữ dữ liệu |
+| 8 | Kiến trúc Small Data | Vì sao một server thường là đủ |
+| 9 | Analytics multi-tenant | Một platform phục vụ nhiều khách hàng |
+| 10 | Data platform trong ngành có kiểm soát | Thêm audit, privacy, residency |
+| 11 | Data platform sẵn sàng cho AI | Dữ liệu mà model và agent dùng được |
+| 12 | Thiết kế theo chi phí: pattern FinOps | Chi phí là đầu vào của thiết kế |
+| 13 | Kiến trúc migration | Đổi trường phái mà không dừng kinh doanh |
+| 14 | Chọn kiến trúc: một decision framework | Framework đầy đủ mọi cột |
 
-## 4. Cùng một bài toán, ba khách hàng, ba đáp án đều đúng
+## Tóm tắt
 
-Để "còn tuỳ" bớt trừu tượng, đây là một bài toán — *"chúng tôi muốn dashboard bán hàng và tồn kho"* — được giải đúng theo ba cách:
+- Viết công ty ra thành con số trước: dữ liệu sau 3 năm, độ tươi, số query cùng lúc, số engineer, ngân sách.
+- Kiểm hard limit, sau đó lấy trường phái rẻ nhất trong số qua được.
+- Khi không phương án nào qua, bảng chỉ ra yêu cầu nào cần thương lượng lại.
 
-- **Startup (2 engineer, 50 GB, không compliance):** Postgres replica + DuckDB + một BI tool. Không một hệ phân tán nào. Đây là Phần 8, và nó không phải phương án tạm — nó là kiến trúc ĐÚNG cho bộ ràng buộc này.
-- **Chuỗi bán lẻ tầm trung (một data team, 5 TB, daily + vài luồng hourly):** warehouse hoặc lakehouse với các lớp medallion, batch ELT, có orchestration — Phần 2–3, cơm áo gạo tiền của ngành.
-- **Ngân hàng (nhiều team, cơ quan quản lý, dữ liệu on-prem):** cùng các lớp logic đó, nhưng bọc trong PII zoning, audit lineage, kiểm soát residency, triển khai hybrid — Phần 10. Sơ đồ phình gấp đôi trước khi bảng đầu tiên được load, và đó là cái giá của ràng buộc, không phải over-engineering.
-
-Cùng một câu hỏi business. Ba kiến trúc. Đều đúng. Đó là toàn bộ luận đề của series.
-
-## 5. Hai cảnh báo trước khi lên đường
-
-1. **Resume-driven architecture là có thật.** Lực hút về phía "thứ đang trên sân khấu hội thảo" rất mạnh. Bản đồ ở trên không có trục "đang trend" — cố ý đấy.
-2. **Kiến trúc là đồ thuê, không phải đồ mua đứt.** Ràng buộc sẽ đổi: startup lớn lên, business batch chuyển real-time. Phần 13 (migration) nằm trên bản đồ vì *mọi* platform sống lâu rồi cũng phải đi bộ giữa các trường phái. Thiết kế với lối ra trong đầu.
-
-## Thực hành (10 phút)
-
-Chấm một hệ thống thật trên 5 trục:
-
-1. Chọn một hệ thống dữ liệu bạn biết — ở công ty, hoặc một case study công khai.
-2. Chấm 1–5 cho từng trục: khối lượng dữ liệu, nhu cầu độ tươi, cỡ team, độ nhạy ngân sách, sức nặng compliance.
-3. Viết một câu: "Với các điểm này, kiến trúc mình dự đoán là ___ — còn thứ họ thật sự chạy là ___." Lệch nhau không tự động là sai; đó là một câu hỏi đáng đặt. Bạn sẽ làm lại bài này với con mắt sắc hơn sau decision framework ở bài 14.
+**Thử ngay:** giữ nguyên độ tươi ban đầu, đặt `"engineers": 3` và `"budget_usd_month": 3000`. Đoán trước kiến trúc được chọn, rồi chạy để kiểm tra.
 
 ## Tự kiểm tra
 
-1. Vì sao series này từ chối gọi tên một kiến trúc "tốt nhất"?
-2. Kể tên 5 trục từ trí nhớ.
-3. Một startup 5 người và một ngân hàng đều cần analytics khách hàng. Những trục nào đẩy họ về hai kiến trúc khác nhau?
+1. Sau 3 năm tiệm bánh có 40 TB, mọi thứ khác giữ nguyên. Dòng nào đổi kết quả trước?
+2. Vì sao `decide()` chọn phương án rẻ nhất qua được, mà không chọn phương án có giới hạn cao nhất?
 
 <details><summary>Xem đáp án</summary>
 
-1. Vì kiến trúc là độ khớp giữa một thiết kế và một bối cảnh — volume, độ tươi, team, ngân sách, compliance. Đổi bối cảnh thì đáp án "tốt nhất" đổi theo.
-2. Khối lượng dữ liệu, yêu cầu độ tươi, cỡ/kỹ năng team, độ nhạy ngân sách, sức nặng compliance.
-3. Cỡ team (5 kỹ sư vs hàng trăm), độ nhạy ngân sách (runway vs ngân sách có kiểm soát), sức nặng compliance (gần như không vs rất nặng) — đẩy startup về managed/serverless đơn giản, ngân hàng về platform có governance, cô lập, audit được.
+1. Small data trượt cột `scale` (giới hạn 2 TB). Classic warehouse vẫn qua và trở thành lựa chọn.
+2. Mỗi năng lực thêm vào đều tốn người và tiền để vận hành. Nếu phương án rẻ đã qua mọi giới hạn thì năng lực dư ra không đem lại gì.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** compliance (dữ liệu cá nhân, lưu trú dữ liệu, audit) là cột thứ sáu, có thể loại bất kỳ dòng nào. Phần 10 sẽ thêm cột này. Lý do từng trường phái ra đời và cái giá khi đổi về sau nằm ở Phần 2 tới 13.
 
-- Không có kiến trúc data platform tốt nhất — mỗi trường phái sinh ra từ một nỗi đau cụ thể, và chúng xếp chồng chứ không thay thế nhau.
-- Năm trục quyết định tất cả: scale, latency, hình dạng team, budget, compliance. Tự chấm điểm trước khi chạm vào sơ đồ.
-- Cùng một nhu cầu business có các kiến trúc đúng khác nhau cho startup, công ty tầm trung, và enterprise chịu kiểm soát.
-- Cảnh giác resume-driven architecture; thiết kế với migration trong đầu — ràng buộc rồi sẽ đổi.
-
-*Tiếp theo — Phần 2: Data Warehouse cổ điển, vẫn chưa bị hạ bệ.*
+*Bài tiếp theo — Phần 2: Data Warehouse cổ điển, vẫn chưa bị hạ bệ.*

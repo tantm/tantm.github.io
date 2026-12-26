@@ -9,6 +9,7 @@ translationKey: cs-foundations-04
 series: cs-foundations
 cover: images/s01-p04-hero.png
 part: 4
+runnable: true
 ---
 
 Không cần học thuộc các đường cong Big-O. Bạn chỉ cần đếm số bước code chạy, nhân đôi input rồi nhìn tỷ lệ. Bài này làm thử với một đoạn kiểm tra quen thuộc: "bỏ qua các order đã xử lý". Cần biết Python cơ bản và đã đọc Phần 3 (set, hash map).
@@ -238,4 +239,4 @@ n= 4000  steps= 4,672
 
 **Đọc thêm:** N+1 query vào database và nối chuỗi `+=` trong loop sẽ có bài riêng. Chuyện cố ý chọn O(n²) "chậm hơn" cũng vậy. Đo thời gian bằng profiler là bước sau khi đã đếm.
 
-*Tiếp theo — Phần 5: Kiến thức OS đứng sau mọi sự cố production.*
+*Tiếp theo — Phần 5: Too many open files: tự gây leak file descriptor rồi sửa nó.*

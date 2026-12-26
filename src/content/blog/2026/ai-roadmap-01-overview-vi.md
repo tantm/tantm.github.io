@@ -1,6 +1,6 @@
 ---
-title: 'Lộ trình trở thành AI Engineer'
-description: 'AI Engineer là gì (và không phải là gì), vì sao vai trò này bùng nổ, và lộ trình 4 giai đoạn từ software engineering đến xây hệ thống AI production.'
+title: 'Lộ trình AI Engineer: model là một hàm có những con số bạn chỉnh'
+description: 'Mở đầu series AI Engineer bằng cách tự train model nhỏ nhất có thể: một con số, năm điểm dữ liệu, một bảng loss bạn tự in ra. Sau đó xem ý tưởng này dẫn tới đâu qua từng phần. Python thuần, có output thật ở từng bước.'
 date: 2026-07-27
 category: AI
 tags: [ai-roadmap, ai-engineer, career, llm]
@@ -9,127 +9,249 @@ translationKey: ai-roadmap-01
 series: ai-roadmap
 part: 1
 cover: images/ai-roadmap.png
+runnable: true
 ---
 
-Vài năm trước, muốn đưa machine learning vào sản phẩm cần cả một team nghiên cứu, một dataset gán nhãn, và nhiều tháng training. Hôm nay một engineer với một API key có thể ship tính năng đọc tài liệu, trả lời câu hỏi, gọi tool. Cú dịch chuyển đó sinh ra một vai trò mới — **AI Engineer** — và series này là roadmap để trở thành một AI Engineer giỏi.
+Mọi model AI, từ bộ lọc spam tới LLM, đều là một hàm chứa vài con số người ta đã chỉnh sẵn. Bài này tự tay chỉnh một con số như vậy bằng Python thuần, rồi xem bản đồ 14 phần của series. Chỉ cần Python cơ bản.
 
-![Lộ trình trở thành AI Engineer](images/ai-roadmap.png)
+## Bạn sẽ dựng được gì
 
-## Bạn sẽ học được gì
+Một script thử nhiều giá trị cho một con số, chấm điểm từng lần thử, rồi giữ lại giá trị tốt nhất:
 
-- Giải thích được AI Engineer làm gì, khác Data Scientist và ML Engineer chỗ nào.
-- Gọi tên 4 giai đoạn của lộ trình và mỗi giai đoạn thêm gì.
-- Biết học gì — và bỏ qua gì một cách an toàn — trong năm 2026.
-- Chọn điểm vào phù hợp trong 14 bài.
+```text
+   w    loss
+ 0.5  24.892
+ 1.0  11.102
+ 1.5   2.812
+ 2.0   0.022
+ 2.5   2.732
+…
+best w: 2.0
+cost of a 6 kg parcel: 12.0
+```
 
-**Cần biết trước:** lập trình Python thoải mái. Không cần nền toán hay ML — giai đoạn A phủ đúng phần cần thiết.
+## Bốn thuật ngữ cần biết
 
-## 1. AI Engineer chính xác là gì?
+| Thuật ngữ | Nghĩa |
+|---|---|
+| **Model** | Một hàm nhận input, trả ra dự đoán, ví dụ `cost = w * kg`. |
+| **Parameter** | Con số trong model mà training sẽ thay đổi. |
+| **Loss** | Một con số cho biết model sai bao nhiêu. Bằng 0 là khớp hoàn toàn. |
+| **Training** | Đổi parameter cho tới khi loss nhỏ nhất có thể. |
 
-Bối rối là dễ hiểu, vì có tới ba vai trò cùng dính chữ "AI":
+## 1. Model là một hàm có một con số bên trong
 
-| Vai trò | Trọng tâm | Một ngày điển hình |
-|---|---|---|
-| Data Scientist | Insight & thử nghiệm | Notebook, metrics, kiểm định giả thuyết |
-| ML Engineer | Training & serving model cổ điển | Feature pipeline, model registry |
-| **AI Engineer** | **Xây sản phẩm trên nền foundation model** | Prompt, RAG, agents, evals, latency & cost |
+**Input.** Một shop nhỏ ghi cân nặng từng gói hàng và phí ship:
 
-Đặc điểm nhận dạng của AI Engineer: **bạn thường không train model — bạn engineer mọi thứ xung quanh nó.** Model là một linh kiện mạnh mẽ nhưng hơi thất thường; việc của bạn là biến nó thành sản phẩm đáng tin. Đó là một công việc software engineering, cộng thêm một lớp kỹ năng mới.
+| cân nặng kg (x) | phí ship $ (y) |
+|---|---|
+| 1 | 2.1 |
+| 2 | 3.9 |
+| 3 | 6.2 |
+| 4 | 7.8 |
+| 5 | 10.1 |
 
-Cũng vì thế mà roadmap này xuất phát từ software engineering, không phải từ tấm bằng PhD.
+**Code.** Lưu thành `model.py`. Cả model chỉ có một dòng `w * x`. Loss là mean squared error: bình phương từng lần lệch, rồi lấy trung bình.
 
-## 2. Bốn giai đoạn
+```python
+# parcel weight in kg (x) -> shipping cost in dollars (y)
+xs = [1, 2, 3, 4, 5]
+ys = [2.1, 3.9, 6.2, 7.8, 10.1]
+
+def predict(x, w):
+    return w * x            # the whole model: one number, w
+
+def loss(w):
+    errors = [predict(x, w) - y for x, y in zip(xs, ys)]
+    return sum(e * e for e in errors) / len(xs)   # mean squared error
+
+print("w=1 predicts:", [predict(x, 1) for x in xs])
+print("real costs  :", ys)
+print("loss at w=1 :", round(loss(1), 3))
+```
+
+**Output:**
+
+```text
+w=1 predicts: [1, 2, 3, 4, 5]
+real costs  : [2.1, 3.9, 6.2, 7.8, 10.1]
+loss at w=1 : 11.102
+```
+
+Lần đoán đó vẽ thành luồng, kèm số thật:
 
 ```mermaid
 flowchart LR
-    A["Giai đoạn A<br/>Foundations<br/><i>Toán tối thiểu · Python ML stack · ML basics</i>"] --> B["Giai đoạn B<br/>Models That Matter<br/><i>Deep learning · Transformers · LLM internals</i>"]
-    B --> C["Giai đoạn C<br/>LLM Engineering<br/><i>Prompting · RAG · Agents · Fine-tuning</i>"]
-    C --> D["Giai đoạn D<br/>Production<br/><i>Evals · LLMOps · AI security</i>"]
+  A["kg: 1, 2, 3, 4, 5"] -- "w = 1" --> B["dự đoán: 1, 2, 3, 4, 5"]
+  B -- "trừ phí thật 2.1 … 10.1" --> C["lệch: -1.1, -1.9, -3.2, -3.8, -5.1"]
+  C -- "bình phương, lấy trung bình" --> D["loss 11.102"]
 ```
 
-### Giai đoạn A — Foundations (Phần 2–4)
+**Để ý:** dự đoán nào cũng thấp hơn thực tế, nghĩa là `w=1` còn nhỏ. Loss gom năm lần lệch thành một con số để so sánh.
 
-Lý thuyết vừa đủ để suy luận, không phải để đăng paper:
+## 2. Thử nhiều giá trị, giữ cái tốt nhất
 
-- **Toán tối thiểu** — vector và matrix bằng hình vẽ, probability bằng trực giác, gradient descent là "đi bộ xuống dốc". Bạn cần *ý tưởng*; thư viện lo phần số học.
-- **Python ML stack** — numpy, pandas, scikit-learn, và kỷ luật giữ notebook trung thực.
-- **ML fundamentals** — "học" nghĩa là gì, đánh giá thế nào, và vì sao overfitting là sai lầm ai cũng mắc ít nhất một lần.
+**Code.** Thêm vào `model.py`. Hàm `search()` trả về giá trị có loss thấp nhất.
 
-Bỏ qua Giai đoạn A là sai lầm phổ biến nhất của nghề. Thiếu nó, mọi lần model hỏng đều trông như ma thuật — mà ma thuật thì không debug được.
+```python
+def search(candidates):
+    print("   w    loss")
+    for w in candidates:
+        print(f"{w:4.1f}  {loss(w):6.3f}")
+    best = min(candidates, key=loss)
+    print("best w:", best)
+    return best
 
-### Giai đoạn B — Models that matter (Phần 5–7)
+best = search([0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5])
+```
 
-Bạn hiếm khi tự train những model này, nhưng phải hiểu động cơ:
+**Output** (chỉ các dòng mới):
 
-- **Deep learning, thực dụng** — neural network thực sự tính gì, một training loop tử tế bằng PyTorch.
-- **Transformer giải ảo** — attention bằng trực giác, vì sao một kiến trúc nuốt trọn cả ngành.
-- **LLM hoạt động thế nào** — token, context window, sampling, và vì sao model ảo giác (spoiler: luôn luôn, by design; engineering là để quản trị nó).
+```text
+   w    loss
+ 0.5  24.892
+ 1.0  11.102
+ 1.5   2.812
+ 2.0   0.022
+ 2.5   2.732
+ 3.0  10.942
+ 3.5  24.652
+best w: 2.0
+```
 
-Sau Giai đoạn B, hành vi model hết bí ẩn. Giới hạn context, bug tokenizer kỳ quặc, hiệu ứng temperature — tất cả trở nên dự đoán được.
+Vẽ bảng này lên sẽ thấy một thung lũng:
 
-### Giai đoạn C — LLM engineering (Phần 8–11)
+```mermaid
+xychart-beta
+  title "Loss theo từng giá trị w"
+  x-axis "w" ["0.5", "1.0", "1.5", "2.0", "2.5", "3.0", "3.5"]
+  y-axis "loss" 0 --> 26
+  line [24.892, 11.102, 2.812, 0.022, 2.732, 10.942, 24.652]
+```
 
-Công việc hằng ngày. Bốn kỹ năng, theo đúng thứ tự nên với tới:
+**Để ý:** loss giảm dần, chạm đáy ở `w=2.0`, rồi tăng lại. Training chính là đi tìm đáy của thung lũng này.
 
-1. **Prompting như một kỷ luật** — prompt có version, có test, structured output. Không phải "prompt magic", mà là engineering.
-2. **RAG** — đưa dữ liệu của bạn cho model: embeddings, chunking, vector search, và chất lượng retrieval quyết định thành bại.
-3. **Agents** — cho model hành động: tool use, agent loop, guardrails. Và cả: khi nào một workflow thường thắng agent (thường xuyên).
-4. **Fine-tuning** — phương án cuối, không phải đầu tiên: khi prompting và RAG thật sự không đủ, mới tới LoRA và bạn bè.
+## 3. Thu hẹp khoảng thử, rồi dùng model
 
-Thứ tự đó quan trọng. Với tới fine-tuning trong khi một prompt tốt hơn là đủ — đó là sai lầm đắt đỏ kinh điển.
+**Code.** Thêm:
 
-### Giai đoạn D — Production (Phần 12–14)
+```python
+print("--- zoom in ---")
+best = search([round(1.8 + i / 10, 1) for i in range(5)])
+print("cost of a 6 kg parcel:", round(predict(6, best), 2))
+```
 
-Demo mất một cuối tuần; sản phẩm mất phần còn lại:
+**Output** (chỉ các dòng mới):
 
-- **Evals & observability** — demo chạy được ba lần không phải bằng chứng. Eval dataset, LLM-as-judge, tracing.
-- **LLMOps** — latency, cost mỗi request, caching, model routing, quota. Hoá đơn là một thuộc tính của kiến trúc.
-- **AI security & senior craft** — prompt injection, data leakage, và thiết kế cả hệ thống một cách có trách nhiệm.
+```text
+--- zoom in ---
+   w    loss
+ 1.8   0.478
+ 1.9   0.140
+ 2.0   0.022
+ 2.1   0.124
+ 2.2   0.446
+best w: 2.0
+cost of a 6 kg parcel: 12.0
+```
 
-Giai đoạn D là nơi AI Engineer thành senior. Thị trường đầy người build được demo; thị trường trả tiền cho người giữ được nó sống.
+**Để ý:** model báo phí cho gói 6 kg, cân nặng chưa từng có trong dữ liệu. Học từ dòng đã biết, đoán dòng mới.
 
-![Lộ trình AI engineer: bốn chặng dẫn tới một sản phẩm chạy thật](images/s03-p01-concept1.png)
+## 4. Cùng ý tưởng đó, nhưng nhiều con số hơn
 
-## 3. Học gì — và bỏ gì (phiên bản 2026)
+Model thật cũng làm y vậy, với nhiều parameter hơn hẳn.
 
-**Học:** Python vững + một API stack, embeddings & vector search, structured outputs, công cụ eval, bài toán cost/latency khi serving.
+**Code.** Thêm:
 
-**Bỏ (tạm thời):** train foundation model từ đầu, quản trị GPU cluster, chạy theo mọi model mới ra — fundamentals trong series này chuyển giao được; bảng xếp hạng tuần này thì không.
+```python
+print("--- guesses needed, 10 values per parameter ---")
+for name, n_params in [("this lesson", 1), ("Part 2 line", 2),
+                       ("small network", 1_000), ("small LLM", 1_000_000_000)]:
+    if n_params < 10:
+        shown = f"{10 ** n_params:,} guesses"
+    else:
+        shown = f"a {n_params + 1:,}-digit number of guesses"
+    print(f"{name:13s} {n_params:>13,} params -> {shown}")
+```
 
-## 4. Cách dùng series này
+**Output** (chỉ các dòng mới):
 
-- **Theo thứ tự** — giai đoạn sau mặc định bạn đã qua giai đoạn trước.
-- **Mỗi giai đoạn ship một thứ** — một classifier (A), một training loop (B), một app RAG rồi một agent (C), một tính năng có eval + monitoring (D).
-- **Ngân sách thật thà** — vài đô la API credit là đi được rất xa; bạn không cần GPU để bắt đầu.
+```text
+--- guesses needed, 10 values per parameter ---
+this lesson               1 params -> 10 guesses
+Part 2 line               2 params -> 100 guesses
+small network         1,000 params -> a 1,001-digit number of guesses
+small LLM     1,000,000,000 params -> a 1,000,000,001-digit number of guesses
+```
 
-## Thực hành (10 phút)
+**Để ý:** mỗi parameter thêm vào nhân số lần thử lên 10. Phần 2 thay cách đoán mò bằng gradient descent: hỏi "đường nào là xuống dốc?" rồi dời mọi parameter cùng lúc.
 
-Đặt mốc trước khi vào bài 2:
+## Lỗi hay gặp: khoảng thử không chứa đáy
 
-1. Viết ra, mỗi câu một dòng, câu trả lời hiện tại của bạn cho: "Embedding là gì?", "Token là gì?", "Khi nào fine-tune thay vì prompt?". Trả lời sai cũng không sao — đó là tấm ảnh-trước của bạn.
-2. Giữ file đó. Bạn sẽ viết lại 3 câu sau bài 2, 7 và 11 — phần khác biệt chính là tiến bộ của bạn.
-3. Chọn một use case AI nhỏ từ công việc hằng ngày (tóm tắt X, phân loại Y). Các phần hands-on của series sẽ dựng nó từng bước.
+Nếu giá trị tốt nhất nằm ngoài danh sách thử, search vẫn trả về một kết quả. Kết quả đó sai.
+
+**Code.** Thêm:
+
+```python
+search([3.0, 4.0, 5.0, 6.0])
+```
+
+**Output:**
+
+```text
+   w    loss
+ 3.0  10.942
+ 4.0  43.862
+ 5.0  98.782
+ 6.0  175.702
+best w: 3.0
+```
+
+**Cách sửa:** nếu giá trị tốt nhất là phần tử đầu hoặc cuối danh sách, hãy nới rộng khoảng thử. Đáy thung lũng nằm phía sau mép đó.
+
+## Bản đồ: mỗi phần cho bạn cái gì
+
+| Phần | Tên bài | Làm xong bạn có |
+|---|---|---|
+| 1 | Lộ trình AI Engineer: model là một hàm có những con số bạn chỉnh | Một parameter, chỉnh bằng cách thử. |
+| 2 | Toán tối thiểu cho ML: tự viết gradient descent để fit một đường thẳng | Vòng lặp tự đi xuống dốc. |
+| 3 | Python ML stack: cùng seed, cùng điểm số, chạy bao nhiêu lần cũng vậy | Điểm số giống nhau mọi lần chạy. |
+| 4 | ML fundamentals: tận mắt thấy overfitting | Tập test vạch mặt model học thuộc. |
+| 5 | Deep learning với PyTorch, thực dụng | Vòng lặp PyTorch, autograd tính gradient. |
+| 6 | Transformer & attention, giải ảo | Ý tưởng attention phía sau LLM. |
+| 7 | LLM hoạt động thế nào: token, context, sampling | Token, giới hạn context, temperature. |
+| 8 | Prompt engineering như một kỷ luật kỹ thuật | Prompt có version, có test. |
+| 9 | RAG: làm Retrieval-Augmented Generation tử tế | Trả lời từ tài liệu của chính bạn. |
+| 10 | AI Agents: tool use, planning, orchestration | Model gọi tool trong một vòng lặp. |
+| 11 | Fine-tuning & LoRA: khi prompt không còn đủ | Khi nào tuning thắng một prompt tốt hơn. |
+| 12 | Evals & observability cho LLM apps | Tập test chứng minh thay đổi có ích. |
+| 13 | LLMOps: serving, cost & latency | Cost và latency của từng request. |
+| 14 | Senior AI Engineer: kiến trúc, security, trách nhiệm | Thiết kế chống được prompt injection. |
+
+Phần 2–7 giải thích model chạy thế nào. Phần 8–14 xây sản phẩm trên model người khác đã train, tức việc hằng ngày của AI Engineer.
+
+## Tóm tắt
+
+- Model là một hàm có parameter. Ở bài này là `w * x` với đúng một parameter.
+- Loss chấm điểm một lần đoán. Training đi tìm parameter cho loss thấp nhất.
+- Thử từng giá trị chạy ổn với 1 parameter, bó tay với hàng triệu. Phần 2 xử lý chuyện đó.
+
+**Thử ngay:** đổi phí ship cuối từ `10.1` thành `15.0`. Đoán `w` tốt nhất tăng hay giảm, rồi chạy search.
 
 ## Tự kiểm tra
 
-1. Công ty muốn một chatbot trả lời trên tài liệu nội bộ. Đó chủ yếu là việc của Data Scientist hay AI Engineer, vì sao?
-2. Giai đoạn nào phủ RAG và agents?
-3. Năm 2026, vì sao lộ trình này dành nhiều thời gian cho evals hơn là train model từ đầu?
+1. Ở `w=2.5` loss là 2.732. Lúc đó dự đoán phần lớn cao hơn hay thấp hơn thực tế?
+2. Search trả về đúng phần tử cuối danh sách thử. Làm gì tiếp?
+3. Vì sao không train được LLM bằng cách thử từng giá trị như bài này?
 
 <details><summary>Xem đáp án</summary>
 
-1. AI Engineer — đây là việc xây một *hệ thống* đáng tin quanh model có sẵn (retrieval, prompt, guardrails, evals), không phải train model mới hay chạy thí nghiệm.
-2. Giai đoạn C — LLM engineering (Phần 8–11): prompting, RAG, agents, fine-tuning.
-3. Vì gần như không ai còn train foundation model từ đầu; kỹ năng khan hiếm là khiến hệ thống dựa trên model trở nên *đáng tin*, và evals là cách đo điều đó. Train từ đầu là ngách chuyên gia.
+1. Cao hơn. Ở `w=2.0` dự đoán đã khớp, nên `w` lớn hơn sẽ vượt mọi mức phí thật.
+2. Nới khoảng thử qua khỏi mép đó rồi search lại. Đáy thật nhiều khả năng nằm ngoài danh sách.
+3. LLM có hàng tỷ parameter. Mỗi cái thử 10 giá trị thì số lần thử dài hơn một tỷ chữ số. Gradient descent dời mọi parameter cùng lúc nên không cần thử.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** AI Engineer khác Data Scientist và ML Engineer ở đâu, và năm 2026 chưa cần học gì, sẽ có bài ngắn riêng.
 
-- AI Engineer xây sản phẩm trên nền foundation model — engineer mọi thứ xung quanh một model mình thường không train.
-- Lộ trình gồm bốn giai đoạn: foundations, hiểu model, LLM engineering, và production.
-- Thứ tự Giai đoạn C là một kỷ luật: prompt → RAG → agents → fine-tune, chỉ leo thang khi mức trước thật sự không đủ.
-
-**Lộ trình liên quan:** [CS Foundations](/vi/series/cs-foundations) cho phần nền software engineering mà roadmap này mặc định; [Lộ trình Data Engineer](/vi/series/de-roadmap) nếu mảng data của AI hút bạn hơn.
-
-*Tiếp theo — Phần 2: Lượng toán tối thiểu thực sự cần.*
+*Tiếp theo — Phần 2: Toán tối thiểu cho ML: tự viết gradient descent để fit một đường thẳng.*

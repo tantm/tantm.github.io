@@ -1,6 +1,6 @@
 ---
-title: 'Lượng toán tối thiểu thực sự cần'
-description: 'Vector là mũi tên, matrix là cỗ máy, probability là phép đếm, gradient là đi bộ xuống dốc — bốn ý tưởng đứng sau toàn bộ ML, không một dòng chứng minh.'
+title: 'Toán tối thiểu cho ML: tự viết gradient descent để fit một đường thẳng'
+description: 'Fit một đường thẳng qua 5 điểm dữ liệu bằng gradient descent tự viết, khoảng 40 dòng Python thuần. Vector, dot product và đạo hàm xuất hiện đúng chỗ code cần, có output thật ở từng bước.'
 date: 2026-07-28
 category: AI
 tags: [ai-roadmap, math, ml]
@@ -11,100 +11,215 @@ cover: images/s03-p02-hero.png
 part: 2
 ---
 
-Toán là nơi phần lớn hành trình tự học AI bỏ mạng — thường là ở tuần thứ ba của một khoá linear algebra thiết kế cho dân chuyên toán. Sự thật giải phóng là đây: để *engineer* hệ thống AI, bạn cần **bốn ý tưởng**, hiểu bằng trực giác, và sự sẵn lòng giao phần số học cho thư viện. Bài này chính là bốn ý tưởng đó. Không chứng minh. Chỉ hình ảnh và hệ quả.
+Model nào cũng học theo cùng một cách, từ đường thẳng tới LLM: đoán, đo sai bao nhiêu, rồi bước xuống dốc. Bài này viết vòng lặp đó bằng tay, chỉ dùng Python thuần, không cần thư viện. Yêu cầu: biết Python cơ bản, không cần nền toán đại học.
 
-## Bạn sẽ học được gì
+## Bạn sẽ dựng được gì
 
-- Nắm 4 ý tưởng toán chống lưng toàn bộ AI thực dụng: vector, matrix, probability, gradient descent.
-- Nối mỗi ý tưởng với tính năng AI nó tạo ra (search, mạng nơ-ron, output LLM, training).
-- Biết chính xác các chủ đề toán nào bỏ qua được an toàn.
-- Hoàn thành bài tập 30 phút khiến ý tưởng 1 khắc vào trí nhớ.
+Một script bắt đầu từ một dự đoán rất tệ rồi tự tìm ra đường thẳng nằm sau 5 điểm dữ liệu. Phần cuối output trông như sau:
 
-**Cần biết trước:** không cần gì. Bài viết cho engineer "không phải dân toán".
-
-## 1. Ý tưởng 1 — Vector là một điểm; giống nhau là khoảng cách
-
-Vector chỉ là một dãy số — và một dãy số là một **vị trí trong không gian**. `[2, 3]` là một điểm trên mặt phẳng; một embedding 768 số là một điểm trong không gian 768 chiều. Bạn không hình dung nổi 768 chiều; chẳng ai hình dung nổi. Cứ hình dung 2 chiều và tin đại số tự tổng quát hoá.
-
-Phần thưởng là một insight đang vận hành nửa ngành AI hiện đại:
-
-> **Những thứ nghĩa giống nhau nằm gần nhau.**
-
-"Chó" và "cún" → hai điểm cạnh nhau. "Chó" và "hoá đơn" → xa lắc. Embedding chỉ có vậy: một hàm học được cách đặt ngữ nghĩa vào hình học. Và thước đo chủ lực là **cosine similarity** — hai mũi tên có chỉ cùng hướng không? (1 = cùng hướng, 0 = không liên quan, −1 = ngược hướng.)
-
-```python
-import numpy as np
-def cos_sim(a, b):
-    return a @ b / (np.linalg.norm(a) * np.linalg.norm(b))
+```text
+step   0  w= 0.000  b= 0.000  loss=57.0000
+step   1  w= 2.500  b= 0.700  loss=1.9400
+step   2  w= 2.040  b= 0.580  loss=0.0932
+…
+step 300  w= 2.001  b= 0.998  loss=0.0000
+orders if open 6 hours: 13.0
 ```
 
-Khi bạn xây RAG ở Phần 9, "retrieval" theo nghĩa đen là "tìm các vector lưu sẵn có cosine similarity cao nhất với vector của câu hỏi". Toàn bộ bí kíp chỉ có thế.
+## Năm thuật ngữ cần biết
 
-## 2. Ý tưởng 2 — Matrix là cỗ máy biến đổi vector
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **Vector** | Một dãy số, ví dụ `[2, 1]`. |
+| **Dot product** | Nhân hai vector theo từng vị trí rồi cộng lại: `[2, 1]·[3, 4] = 6 + 4 = 10`. |
+| **Loss** | Một con số cho biết model sai nhiều hay ít. Bằng 0 là đúng hoàn toàn. |
+| **Gradient** | Độ dốc của loss theo từng tham số: phía nào là lên dốc, và dốc cỡ nào. |
+| **Learning rate** | Độ dài mỗi bước khi đi xuống dốc. |
 
-Matrix trông như một lưới số; hãy nghĩ về nó như một **hàm**: vector vào, vector đã biến đổi ra — xoay, kéo giãn, chiếu, trộn. Nhân với matrix là "cho qua máy". Nhân chuỗi matrix là ghép các máy nối tiếp.
+## 1. Chấm điểm một dự đoán bằng dot product
 
-Và đây là cú chốt bạn nên mang theo suốt đời:
+**Input.** Một cửa hàng nhỏ ghi lại số giờ mở cửa và số đơn hàng nhận được trong ngày:
 
-> Neural network là một chồng máy-matrix với một cú "bẻ cong" đơn giản (activation) xen giữa — và **training nghĩa là chỉnh các con số bên trong các matrix đó**.
+| số giờ mở cửa (x) | số đơn (y) |
+|---|---|
+| 1 | 3 |
+| 2 | 5 |
+| 3 | 7 |
+| 4 | 9 |
+| 5 | 11 |
 
-Đó là lý do GPU quan trọng (chúng nhân matrix nhanh khủng khiếp), lý do model đo bằng "parameters" (số lượng con số trong các matrix), và con số "175B" trong tên model đang đếm cái gì. Khi ai đó nói model "đã học được", sự thật đen của nó là: hàng tỷ phần tử matrix vừa được xê dịch.
+Model là một đường thẳng: `orders = w * hours + b`. Train model nghĩa là đi tìm `w` và `b`.
 
-## 3. Ý tưởng 3 — Probability là phép đếm trung thực
+**Code.** Lưu thành file `model.py`. Giá trị dự đoán là dot product của `[x, 1]` với `[w, b]`. Loss là mean squared error, và nó cũng là một dot product: vector sai số nhân với chính nó.
 
-Bạn cần ba khái niệm probability, học hết trong một buổi chiều:
+```python
+# hours a shop stays open (x) -> orders that day (y)
+xs = [1, 2, 3, 4, 5]
+ys = [3, 5, 7, 9, 11]
 
-- **Distribution** — kết quả thường rơi vào đâu. Model không trả về đáp án; nó trả về distribution trên các token kế tiếp khả dĩ, và *sampling* chọn từ đó (temperature chính là chỉnh distribution — làm phẳng hay làm nhọn).
-- **Conditional probability** — P(mưa | mây đen): niềm tin dịch chuyển khi có bằng chứng. Mọi LLM là một cỗ máy tính P(token kế tiếp | toàn bộ token trước đó). Đọc lại câu này lần nữa: đó là mô tả một dòng chính xác nhất về LLM đang tồn tại.
-- **Expectation** — trung bình đường dài. Evals, A/B test, "model đúng 87%" — đều là expectation trên nhiều lần thử, và vì thế một cái demo ấn tượng không chứng minh gì (Phần 12 biến bài học này thành kỷ luật).
+def dot(a, b):
+    return sum(ai * bi for ai, bi in zip(a, b))
 
-Khuyến mãi một sự thật thà: đây cũng là lý do **hallucination không phải bug**. Một cỗ máy sinh "token hợp lý nhất tiếp theo" thì theo cấu tạo sẽ sinh ra những điều sai nghe rất hợp lý. Engineering (RAG, grounding, evals) quản trị nó; toán học nói nó không bao giờ biến mất hẳn.
+def predict(x, w, b):
+    return dot([x, 1], [w, b])      # w*x + b*1
 
-## 4. Ý tưởng 4 — Gradient descent là đi bộ xuống dốc trong sương mù
+def loss(w, b):
+    errors = [predict(x, w, b) - y for x, y in zip(xs, ys)]
+    return dot(errors, errors) / len(xs)   # mean squared error
 
-Training cần làm model bớt sai. Định nghĩa một **loss** (con số đo độ sai), rồi cải thiện nó:
+print("dot([2, 1], [3, 4]) =", dot([2, 1], [3, 4]))
+print("start w=0, b=0 -> loss", loss(0, 0))
+for w in [0, 1, 2, 3, 4]:
+    print(f"w={w}, b=1 -> loss {loss(w, 1)}")
+```
 
-1. Bạn đứng trên sườn núi mù sương (parameters hiện tại, loss hiện tại).
-2. Cảm nhận độ dốc dưới chân — đó là **gradient**: hướng "sai thêm" nhanh nhất.
-3. Bước về hướng *ngược lại*. Độ dài bước = **learning rate**.
-4. Lặp lại vài triệu lần.
+**Output:**
 
-Đó là toàn bộ thuật toán đứng sau mọi thứ, từ linear regression đến các LLM tiền tuyến. Và hai kiểu hỏng kinh điển giờ trở nên hiển nhiên:
+```text
+dot([2, 1], [3, 4]) = 10
+start w=0, b=0 -> loss 57.0
+w=0, b=1 -> loss 44.0
+w=1, b=1 -> loss 11.0
+w=2, b=1 -> loss 0.0
+w=3, b=1 -> loss 11.0
+w=4, b=1 -> loss 44.0
+```
 
-- Learning rate quá lớn → bạn nhảy vọt qua các thung lũng, không bao giờ hạ trại (loss zigzag hoặc nổ tung).
-- Learning rate quá nhỏ → bạn nhích từng phân mãi mãi (loss gần như đứng im).
+Vẽ năm giá trị loss này lên sẽ thấy một thung lũng:
 
-Khi bạn nhìn đường loss lúc training ở Phần 5, bạn đang xem nhật ký độ cao của một người leo núi.
+```mermaid
+xychart-beta
+  title "Loss theo từng giá trị w, giữ b = 1"
+  x-axis "w" ["0", "1", "2", "3", "4"]
+  y-axis "loss" 0 --> 50
+  line [44, 11, 0, 11, 44]
+```
 
-## 5. Những thứ bạn dứt khoát KHÔNG cần
+**Để ý:** loss thấp nhất ở `w=2` và tăng dần về hai phía. Training chính là đi tìm đáy thung lũng này mà không phải thử hết mọi giá trị.
 
-- Chứng minh, eigen-các-thứ, measure theory, hay đạo hàm tính tay — autograd đạo hàm giùm bạn.
-- Trình thống kê cấp bằng cử nhân — ba ý probability ở trên phủ đủ việc engineering.
-- Cảm giác tội lỗi. Bạn có thể (và nên) học sâu hơn về sau — *bị kéo bởi nhu cầu*, không phải bị đẩy bởi tội lỗi. Thiếu đúng thứ toán mình đang cần là một vấn đề đáng mơ ước: nghĩa là bạn đang thực sự build.
+## 2. Tìm xem phía nào là xuống dốc
 
-## Thực hành (30 phút)
+Có 2 tham số thì đã khó vẽ hết mọi dự đoán. Model thật có tới hàng tỷ tham số. Vì vậy chỉ cần hỏi một câu tại chỗ: nhích `w` thêm một chút thì loss tăng hay giảm? Tỷ lệ đó là **đạo hàm** (derivative). Gộp đạo hàm theo `w` và theo `b` lại thành gradient.
 
-Mở notebook: tạo mười điểm 2 chiều cho các từ về động vật và phương tiện (tự bịa toạ độ — coi như trục "kích thước" và "tốc độ"). Tính cosine similarity mọi cặp. Nhìn các cụm hiện ra. Chúc mừng — bạn vừa hiểu embeddings, similarity search và hình học của ngữ nghĩa sâu hơn đa số người hay nói về chúng.
+**Code.** Thêm vào `model.py`. Hàm đầu đo độ dốc bằng cách nhích thử. Hàm thứ hai dùng công thức, và công thức đó lại là một dot product.
+
+```python
+def slope_by_nudging(w, b, h=0.0001):
+    dw = (loss(w + h, b) - loss(w, b)) / h
+    db = (loss(w, b + h) - loss(w, b)) / h
+    return dw, db
+
+def gradient(w, b):
+    errors = [predict(x, w, b) - y for x, y in zip(xs, ys)]
+    dw = 2 * dot(errors, xs) / len(xs)
+    db = 2 * sum(errors) / len(xs)
+    return dw, db
+
+print("nudging :", [round(v, 2) for v in slope_by_nudging(0, 0)])
+print("formula :", gradient(0, 0))
+```
+
+**Output** (chỉ các dòng mới):
+
+```text
+nudging : [-50.0, -14.0]
+formula : (-50.0, -14.0)
+```
+
+**Để ý:** cả hai độ dốc đều âm. Loss giảm khi `w` và `b` tăng, nên muốn xuống dốc thì phải tăng cả hai. Công thức cho đúng kết quả của cách nhích thử. Các thư viện như PyTorch tự động tính phần này.
+
+## 3. Đi xuống dốc từng bước một
+
+Mỗi bước dùng lại mọi thứ ở trên. Đây là bước đầu tiên với số liệu thật:
+
+```mermaid
+flowchart LR
+  A["w=0, b=0"] -- "dự đoán 5 điểm" --> B["sai số<br/>-3, -5, -7, -9, -11"]
+  B -- "dot(sai số, sai số) / 5" --> C["loss 57.0"]
+  B -- "gradient" --> D["dw=-50, db=-14"]
+  D -- "w - 0.05 × dw<br/>b - 0.05 × db" --> E["w=2.5, b=0.7<br/>loss 1.94"]
+```
+
+**Code.** Thêm vòng lặp training:
+
+```python
+def train(lr, steps, every):
+    w, b = 0.0, 0.0
+    for step in range(steps + 1):
+        if step < 3 or step % every == 0:
+            print(f"step {step:3d}  w={w:6.3f}  b={b:6.3f}  loss={loss(w, b):.4f}")
+        dw, db = gradient(w, b)
+        w, b = w - lr * dw, b - lr * db   # step downhill
+    return w, b
+
+w, b = train(lr=0.05, steps=300, every=50)
+print("orders if open 6 hours:", round(predict(6, w, b), 2))
+```
+
+**Output** (chỉ các dòng mới):
+
+```text
+step   0  w= 0.000  b= 0.000  loss=57.0000
+step   1  w= 2.500  b= 0.700  loss=1.9400
+step   2  w= 2.040  b= 0.580  loss=0.0932
+step  50  w= 2.049  b= 0.823  loss=0.0057
+step 100  w= 2.021  b= 0.925  loss=0.0010
+step 150  w= 2.009  b= 0.968  loss=0.0002
+step 200  w= 2.004  b= 0.986  loss=0.0000
+step 250  w= 2.002  b= 0.994  loss=0.0000
+step 300  w= 2.001  b= 0.998  loss=0.0000
+orders if open 6 hours: 13.0
+```
+
+**Để ý:** riêng bước đầu đã xoá 97% loss, các bước sau chỉ mài giũa thêm. Script tự tìm ra `w=2, b=1`. Giờ script dự đoán luôn cả một ngày chưa từng có trong dữ liệu.
+
+## Lỗi hay gặp: learning rate quá lớn
+
+Bước dài hơn nghe có vẻ nhanh hơn. Nhưng quá một ngưỡng nào đó, mỗi bước sẽ nhảy qua thung lũng và đáp xuống chỗ cao hơn ở sườn bên kia.
+
+**Code.** Thêm:
+
+```python
+print("--- learning rate 0.2 ---")
+train(lr=0.2, steps=6, every=1)
+```
+
+**Output:**
+
+```text
+--- learning rate 0.2 ---
+step   0  w= 0.000  b= 0.000  loss=57.0000
+step   1  w=10.000  b= 2.800  loss=793.6400
+step   2  w=-27.360  b=-7.520  loss=11055.5792
+step   3  w=112.048  b=31.120  loss=154011.2743
+…
+step   6  w=-5714.985  b=-1582.806  loss=416359144.1190
+```
+
+**Cách sửa:** nếu loss cứ tăng và `w` đổi dấu sau mỗi bước, hãy giảm learning rate. Thử chia cho 10 trước.
+
+## Tóm tắt
+
+- Giá trị dự đoán là dot product của vector input với vector tham số.
+- Gradient chỉ cho từng tham số biết phía nào là xuống dốc. Muốn kiểm tra thì nhích thử.
+- Training là một vòng lặp: dự đoán, tính loss, bước ngược hướng gradient. Learning rate quyết định độ dài bước.
+
+**Thử ngay:** đặt `lr=0.01`, đoán loss ở step 300 trước khi chạy. Lớn hơn hay nhỏ hơn so với `0.05`?
 
 ## Tự kiểm tra
 
-1. Hai mô tả sản phẩm có cosine similarity 0.94; một cặp khác được 0.12. Bạn kết luận được gì, và *không* kết luận được gì?
-2. LLM "chọn token kế tiếp". Ý tưởng nào trong bốn cái mô tả điều nó thật sự làm?
-3. Loss training giảm 3 tiếng, rồi nổ lên vô cực. Ý tưởng nào đang diễn ra, và cái núm kinh điển cần kiểm là gì?
+1. Tại `w=3, b=1`, loss là 11. Độ dốc theo `w` ở đó dương hay âm?
+2. Một lần train cho thấy loss giảm đều suốt một tiếng, rồi đột ngột vọt lên những con số khổng lồ. Bạn chỉnh gì đầu tiên?
+3. Bước 1 thử từng giá trị `w`. Vì sao model thật lại cần gradient thay vì làm như vậy?
 
 <details><summary>Xem đáp án</summary>
 
-1. Cặp đầu gần nhau hơn nhiều trong không-gian-nghĩa (theo cách embedding model nhìn); cặp sau không liên quan. Bạn không kết luận được chúng tương đương về sự thật hay chất lượng cao — similarity là độ gần hình học, không phải chân lý.
-2. Ý tưởng 3, probability: model xuất một phân phối xác suất trên mọi token và lấy mẫu từ đó — "chọn" là phép đếm trung thực trên tần suất đã học.
-3. Ý tưởng 4, gradient descent: bước đi nhiều khả năng quá dài (learning rate quá cao), cú đi bộ vọt qua thung lũng và phân kỳ. Núm kinh điển: hạ learning rate.
+1. Dương. Loss tăng khi `w` đi từ 2 lên 3, nên bước xuống dốc sẽ làm `w` nhỏ lại.
+2. Giảm learning rate. Bước quá dài sẽ nhảy vọt qua thung lũng, như lần chạy với 0.2.
+3. Model thật có hàng triệu hoặc hàng tỷ tham số, không thể thử hết mọi tổ hợp. Chỉ một lần tính gradient là biết hướng xuống dốc cho mọi tham số cùng lúc.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** matrix là nhiều dot product chạy cùng lúc, và là lõi của một layer trong neural network. Matrix, cosine similarity cho embedding, và probability khi LLM chọn token tiếp theo sẽ có bài riêng ở phần sau của series.
 
-- Vector đặt ngữ nghĩa vào hình học; cosine similarity đo "cùng hướng" — động cơ của embeddings và RAG.
-- Neural network là chồng máy-matrix; training xê dịch các con số bên trong.
-- LLM là P(token kế tiếp | ngữ cảnh); temperature nắn distribution; hallucination là thuộc tính, không phải bug.
-- Gradient descent = xuống dốc trong sương mù; đường loss là nhật ký độ cao của người leo núi.
-
-*Tiếp theo — Phần 3: Python ML stack: numpy → scikit-learn.*
+*Tiếp theo — Phần 3: Python ML stack: cùng seed, cùng điểm số, chạy bao nhiêu lần cũng vậy.*

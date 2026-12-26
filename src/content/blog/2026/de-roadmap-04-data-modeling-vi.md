@@ -1,6 +1,6 @@
 ---
-title: 'Data modeling: OLTP vs OLAP, star schema'
-description: 'Grain, fact, dimension, surrogate key, và SCD Type 2 với SQL thật — tay nghề modeling quyết định warehouse của bạn trả lời câu hỏi hay trả lời cãi vã.'
+title: 'Data modeling: biến sáu bảng của app thành một star schema'
+description: 'Đổi một database bán hàng đã chuẩn hoá thành một fact table và hai dimension trong sqlite, rồi xem cùng một câu hỏi doanh thu giảm từ 5 join xuống 2. Có output thật ở từng bước.'
 date: 2026-07-30
 category: Data
 tags: [de-roadmap, data-modeling, warehouse, sql]
@@ -8,166 +8,261 @@ lang: vi
 translationKey: de-roadmap-04
 series: de-roadmap
 part: 4
+runnable: true
 ---
 
-![Một fact table, dimension theo phiên bản — lịch sử sống trong dimension, không trong fact](images/s02-p04-concept1.png)
+Database của app sinh ra để phục vụ những lần ghi nhỏ và nhanh. Vì vậy, muốn trả lời một câu hỏi phân tích, analyst phải join rất nhiều bảng. Bài này đổi sáu bảng của một quán bán đồ uống thành star schema: một fact table và hai dimension. Yêu cầu: biết `JOIN` và `GROUP BY` ở Phần 2.
 
-S07-P02 kể câu chuyện *vì sao* star schema thắng. Phần này là chính tay nghề — những quyết định bạn thực sự đưa ra khi biến "chúng tôi muốn phân tích bán hàng" thành các bảng: chọn grain, thiết kế fact và dimension, và xử lý việc thực tại cứ đổi thay bên dưới model. Modeling là kỹ năng đòn bẩy cao nhất của roadmap này: pipeline chuyển dữ liệu, nhưng **model quyết định có ai tin được thứ được chuyển đến hay không**.
+## Bạn sẽ dựng được gì
 
-## Bạn sẽ học được gì
+Câu hỏi xuyên suốt bài là "doanh thu theo thành phố và nhóm sản phẩm". Hỏi trên các bảng của app thì cần 5 join. Hỏi trên star schema thì chỉ cần 2, và kết quả giống hệt:
 
-- Nói được vì sao OLTP chuẩn hoá còn OLAP phi chuẩn hoá — và vì sao trộn hai thứ thừa kế điểm yếu của cả hai.
-- Khai báo grain trong một câu và bảo vệ nó như quyết định chủ chốt.
-- Thiết kế fact (ba vị, cột additive) và dimension với surrogate key.
-- Cài SCD Type 2 và chạy workflow modeling năm bước với câu hỏi stakeholder thật.
+```text
+OLTP query, joins: 5
+   ('Da Nang', 'Coffee', 6.0)
+   ('Hanoi', 'Coffee', 9.0)
+   ('Hanoi', 'Tea', 7.5)
+…
+star query, joins: 2
+   ('Da Nang', 'Coffee', 6.0)
+   ('Hanoi', 'Coffee', 9.0)
+   ('Hanoi', 'Tea', 7.5)
+same answer: True
+```
 
-**Cần biết trước:** S07-P02 (vì sao star schema thắng) và SQL của Phần 2. Ví dụ là SQL thuần — warehouse nào hay DuckDB đều chạy.
+## Năm thuật ngữ cần biết
 
-## 1. Hai hình dạng cho hai công việc
+| Thuật ngữ | Nghĩa trong một dòng |
+|---|---|
+| **OLTP** | Database của app: nhiều lần ghi nhỏ, mỗi thông tin chỉ nằm ở đúng một chỗ (đã chuẩn hoá). |
+| **OLAP** | Phía phân tích: ít người ghi, nhiều câu đọc lớn để group và cộng. |
+| **Fact table** | Mỗi dòng là một sự kiện nghiệp vụ, chứa các con số cần cộng (số lượng, số tiền). |
+| **Dimension table** | Mỗi dòng mô tả đầy đủ một đối tượng dùng để lọc hoặc group (khách hàng, sản phẩm). |
+| **Grain** | Câu trả lời cho "một dòng trong fact table = một ___". |
 
-Database của app được **chuẩn hoá**: mỗi sự thật sống ở đúng một chỗ, nên cập nhật địa chỉ khách chạm đúng một dòng. Hoàn hảo cho hàng nghìn cú ghi nhỏ (OLTP). Nhưng hỏi nó một câu phân tích là bạn join sáu bảng trước giờ ăn sáng.
+## 1. Hỏi thẳng trên các bảng của app
 
-Warehouse **phi chuẩn hoá có chủ đích**: chấp nhận dư thừa để câu hỏi trở nên rẻ. Một bảng sự kiện, ngữ cảnh mô tả vây quanh:
+**Input.** Sáu bảng đã chuẩn hoá. Mỗi mũi tên là một join, kèm một dòng dữ liệu thật:
 
 ```mermaid
-erDiagram
-    FACT_SALES }o--|| DIM_CUSTOMER : "customer_key"
-    FACT_SALES }o--|| DIM_PRODUCT : "product_key"
-    FACT_SALES }o--|| DIM_STORE : "store_key"
-    FACT_SALES }o--|| DIM_DATE : "date_key"
-    FACT_SALES {
-        int customer_key FK
-        int product_key FK
-        int store_key FK
-        int date_key FK
-        int quantity
-        int amount_cents
-    }
-    DIM_CUSTOMER {
-        int customer_key PK
-        string customer_id "business key"
-        string name
-        string segment
-        string city
-    }
+flowchart LR
+  OI["order_items<br/>101 · sản phẩm 1 · 2 × 3.0"] -- "order_id 101" --> O["orders<br/>101 · khách 1 · 03-01"]
+  O -- "customer_id 1" --> CU["customers<br/>1 · An · thành phố 1"]
+  CU -- "city_id 1" --> CI["cities<br/>1 · Hanoi"]
+  OI -- "product_id 1" --> P["products<br/>1 · Latte · nhóm 1"]
+  P -- "category_id 1" --> CA["categories<br/>1 · Coffee"]
 ```
 
-Cùng một lượng thông tin, khác mục tiêu tối ưu. Sai lầm cần tránh là model *lai* — chuẩn hoá nửa vời "vì thấy dư thừa phí quá" — thứ thừa kế điểm yếu của cả hai.
+**Code.** Lưu thành file `model.py`:
 
-## 2. Grain: một quyết định cai trị tất cả
+```python
+import sqlite3
 
-Trước mọi danh sách cột, hãy hoàn thành câu này: **"Một dòng trong fact table này đại diện cho đúng một ___."** Một *dòng hàng* của đơn? Một đơn? Một khách mỗi ngày? Đó là **grain**, và mọi quyết định sau treo lên nó:
+db = sqlite3.connect(":memory:")
+db.executescript("""
+CREATE TABLE cities      (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE categories  (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE customers   (id INTEGER PRIMARY KEY, name TEXT, city_id INT);
+CREATE TABLE products    (id INTEGER PRIMARY KEY, name TEXT, category_id INT);
+CREATE TABLE orders      (id INTEGER PRIMARY KEY, customer_id INT, ordered_at TEXT);
+CREATE TABLE order_items (order_id INT, product_id INT, qty INT, unit_price REAL);
 
-- Quá thô (một dòng mỗi đơn) thì "doanh thu theo sản phẩm" thành câu hỏi không trả lời nổi — chi tiết đã mất vĩnh viễn.
-- Trộn lẫn (dòng này là line, dòng kia là tổng đơn) thì mọi `SUM` sai trong im lặng — con bug modeling đắt nhất trần đời, vì nó *trông* rất ổn.
+INSERT INTO cities     VALUES (1, 'Hanoi'), (2, 'Da Nang');
+INSERT INTO categories VALUES (1, 'Coffee'), (2, 'Tea');
+INSERT INTO customers  VALUES (1, 'An', 1), (2, 'Binh', 2), (3, 'Chi', 1);
+INSERT INTO products   VALUES (1, 'Latte', 1), (2, 'Espresso', 1), (3, 'Green tea', 2);
+INSERT INTO orders     VALUES (101, 1, '2026-03-01'), (102, 2, '2026-03-01'),
+                              (103, 3, '2026-03-02');
+INSERT INTO order_items VALUES
+  (101, 1, 2, 3.0), (101, 3, 1, 2.5),
+  (102, 2, 3, 2.0),
+  (103, 1, 1, 3.0), (103, 3, 2, 2.5);
+""")
 
-Quy tắc bỏ túi: **khai grain mịn nhất mà nguồn chống đỡ được** — bạn luôn aggregate lên được, không bao giờ tách ngược xuống được. Viết câu grain thành comment đầu file model; phiên bản tương lai của bạn sẽ cảm ơn trong một buổi code review.
+def show(sql):
+    for row in db.execute(sql):
+        print("  ", row)
 
-## 3. Fact: ba vị bạn sẽ gặp thật
-
-- **Transaction fact** — một dòng mỗi sự kiện (một lượt bán, một cú click). Append-only, lớn mãi; là mặc định.
-- **Periodic snapshot** — một dòng mỗi thực thể mỗi kỳ (số dư tài khoản theo ngày). Cho các câu hỏi "trạng thái theo thời gian" mà transaction không trả lời rẻ được.
-- **Accumulating snapshot** — một dòng mỗi *quy trình*, cập nhật khi nó tiến (một đơn với ngày đặt/gửi/giao). Cho phân tích funnel và lead-time.
-
-Và một kỷ luật trả lãi hằng ngày: giữ cột fact **cộng được** (amount, count — `SUM` an toàn theo mọi chiều). Tỷ lệ và phần trăm không cộng được — lưu tử số và mẫu số, tính tỷ lệ lúc query. Ai pre-compute `avg_margin_pct` vào fact table là kết án tử mọi cú roll-up tương lai của nó.
-
-## 4. Dimension, surrogate key, và vì sao không xài luôn `customer_id`
-
-Dimension chở ngữ cảnh mô tả — và mỗi cái nhận một **surrogate key** (một số nguyên vô nghĩa do warehouse cấp) thay vì join bằng business key. Ba lý do khiến thói quen mấy chục năm tuổi này sống dai:
-
-1. **Business key nói dối**: nguồn tái sử dụng ID, hệ thống sáp nhập va chạm nhau, "cùng một khách" đến với ba cách viết tên.
-2. **Tích hợp**: một dimension khách hàng *conformed* với một surrogate key cho phép fact bán hàng và fact ticket hỗ trợ đồng thuận khách đó là ai (data-as-product của S07-P07, ở quy mô bảng).
-3. **Lịch sử** — lý do thật, mục kế tiếp.
-
-## 5. SCD Type 2: giữ lịch sử mà không mất trí
-
-Một khách chuyển từ Hà Nội vào Đà Nẵng. Ghi đè city (**Type 1**) là "doanh thu theo thành phố" của năm ngoái tự viết lại chính nó trong im lặng — báo cáo hôm qua hết tái tạo được (S07-P10 xin có ý kiến). **Type 2** thay vào đó đánh phiên bản cho dòng:
-
-| customer_key | customer_id | city | valid_from | valid_to | is_current |
-|---|---|---|---|---|---|
-| 1017 | C-042 | Hà Nội | 2024-01-01 | 2026-03-15 | false |
-| 2214 | C-042 | Đà Nẵng | 2026-03-15 | 9999-12-31 | true |
-
-Fact ghi trước cú chuyển trỏ vào key `1017`; fact sau trỏ `2214`. Báo cáo lịch sử giữ nguyên sự thật *tại thời điểm nó xảy ra*, và cả hai câu hỏi đều trả lời được: "doanh thu theo thành phố *lúc bán*" (join surrogate key, không cần gì đặc biệt) và "thành phố hiện tại của mọi khách trong lịch sử" (join qua business key, lọc `is_current`).
-
-```sql
--- Pattern "as-of" kinh điển khi phải resolve theo ngày:
-SELECT f.amount_cents, d.city
-FROM fact_sales f
-JOIN dim_customer d
-  ON d.customer_id = f.customer_id
- AND f.sold_at >= d.valid_from AND f.sold_at < d.valid_to
+# Revenue by city and category, straight from the app tables
+oltp_sql = """
+SELECT ci.name AS city, ca.name AS category, SUM(oi.qty * oi.unit_price) AS revenue
+FROM order_items oi
+JOIN orders     o  ON o.id  = oi.order_id
+JOIN customers  cu ON cu.id = o.customer_id
+JOIN cities     ci ON ci.id = cu.city_id
+JOIN products   p  ON p.id  = oi.product_id
+JOIN categories ca ON ca.id = p.category_id
+GROUP BY city, category ORDER BY city, category
+"""
+print("OLTP query, joins:", oltp_sql.count("JOIN"))
+show(oltp_sql)
 ```
 
-Lời khuyên thật thà: Type 2 tốn độ phức tạp pipeline (tính năng snapshot của dbt tồn tại chính xác cho việc này) — áp nó cho các dimension mà lịch sử *quan trọng với business* (segment khách, địa bàn sales), và dùng Type 1 ghi đè vui vẻ cho các cú sửa typo. Khai báo cột nào Type 1, cột nào Type 2 *chính là* một phần của model.
+**Output:**
 
-## 6. Workflow modeling sống sót khi va chạm stakeholder
+```text
+OLTP query, joins: 5
+   ('Da Nang', 'Coffee', 6.0)
+   ('Hanoi', 'Coffee', 9.0)
+   ('Hanoi', 'Tea', 7.5)
+```
 
-1. **Gom câu hỏi thật**, không phải điều ước về bảng: "doanh thu theo sản phẩm theo vùng, hằng tháng" — mười câu như thế thắng mọi tài liệu yêu cầu.
-2. **Gạch chân danh từ** → ứng viên dimension; **gạch chân động từ/con số** → ứng viên fact.
-3. **Khai grain** cho từng fact, thành tiếng, thành văn bản.
-4. **Phác cái star**, và kiểm tra mọi câu hỏi đã gom đều trả lời được bằng `metric theo dimension, lọc theo dimension` trên nó.
-5. **Quyết chính sách SCD theo từng cột dimension** — đây là cuộc trò chuyện *business* ("segment cũ có quan trọng không?"), không phải kỹ thuật.
+**Để ý:** kết quả đúng, nhưng 5 trên 8 dòng của câu query là join. Câu hỏi nào analyst cũng phải viết lại đủ 5 join đó.
 
-Hai mươi phút việc này trước khi viết SQL đều đặn tiết kiệm nhiều tuần remodel về sau.
+## 2. Gộp các bảng tra cứu thành hai dimension
 
-## Thực hành (30 phút — DuckDB hoặc engine SQL bất kỳ)
+**Code.** Thêm vào cuối `model.py`. Mỗi dimension join sẵn một chuỗi bảng tra cứu, làm một lần là xong:
 
-Cảm nhận bộ máy SCD Type 2 với năm dòng:
-
-```sql
+```python
+# Dimensions: one wide row per customer and per product
+db.executescript("""
 CREATE TABLE dim_customer AS
-SELECT * FROM (VALUES
-  (1017, 'C-042', 'Hanoi',   DATE '2024-01-01', DATE '2026-03-15', false),
-  (2214, 'C-042', 'Da Nang', DATE '2026-03-15', DATE '9999-12-31', true)
-) t(customer_key, customer_id, city, valid_from, valid_to, is_current);
+SELECT cu.id AS customer_key, cu.name AS customer, ci.name AS city
+FROM customers cu JOIN cities ci ON ci.id = cu.city_id;
 
-CREATE TABLE fact_sales AS
-SELECT * FROM (VALUES
-  ('C-042', DATE '2025-06-01', 100),   -- bán khi còn ở Hà Nội
-  ('C-042', DATE '2026-05-01', 250)    -- bán sau khi chuyển
-) t(customer_id, sold_at, amount_cents);
-
--- 1. Doanh thu theo thành phố TẠI THỜI ĐIỂM bán (join as-of):
-SELECT d.city, SUM(f.amount_cents)
-FROM fact_sales f JOIN dim_customer d
-  ON d.customer_id = f.customer_id
- AND f.sold_at >= d.valid_from AND f.sold_at < d.valid_to
-GROUP BY d.city;
-
--- 2. Toàn bộ doanh thu quy về thành phố HIỆN TẠI của khách:
-SELECT d.city, SUM(f.amount_cents)
-FROM fact_sales f JOIN dim_customer d
-  ON d.customer_id = f.customer_id AND d.is_current
-GROUP BY d.city;
-
--- 3. Phá thử: join business-key trần (không lọc ngày) trả về gì?
-SELECT count(*) FROM fact_sales f JOIN dim_customer d ON d.customer_id = f.customer_id;
+CREATE TABLE dim_product AS
+SELECT p.id AS product_key, p.name AS product, ca.name AS category
+FROM products p JOIN categories ca ON ca.id = p.category_id;
+""")
+print("dim_customer:"); show("SELECT * FROM dim_customer")
+print("dim_product:");  show("SELECT * FROM dim_product")
 ```
 
-Rồi trên giấy: lấy ba câu hỏi thật từ công việc của bạn, chạy workflow bước 1–4 (danh từ → dimension, động từ → fact, câu grain, phác ngôi sao), và kiểm mỗi câu đọc được thành *metric theo dimension*.
+**Output:**
 
-Kết quả mong đợi: query 1 chia doanh thu 100/Hà Nội, 250/Đà Nẵng — lịch sử được giữ; query 2 dồn cả 350 về Đà Nẵng — cả hai đáp án đều đúng *cho hai câu hỏi khác nhau*, chính là mục đích của Type 2. Query 3 trả 4 dòng từ 2 fact — cái bẫy đếm-đôi mà bộ lọc ngày (hoặc surrogate key) sinh ra để chặn.
+```text
+dim_customer:
+   (1, 'An', 'Hanoi')
+   (2, 'Binh', 'Da Nang')
+   (3, 'Chi', 'Hanoi')
+dim_product:
+   (1, 'Latte', 'Coffee')
+   (2, 'Espresso', 'Coffee')
+   (3, 'Green tea', 'Tea')
+```
+
+**Để ý:** chữ `'Hanoi'` giờ xuất hiện hai lần. Lặp như vậy là cố ý: warehouse chấp nhận tốn thêm chút dung lượng để đổi lấy ít join hơn.
+
+## 3. Chốt grain rồi dựng fact table
+
+Trước khi viết fact table, hãy điền vào câu: **một dòng = một dòng đơn hàng (order line).** Đây là mức chi tiết nhỏ nhất mà nguồn có. Báo cáo nào thô hơn cũng cộng lên được từ đây.
+
+**Code.** Thêm:
+
+```python
+# Fact: grain = one row per order line
+db.execute("""
+CREATE TABLE fact_sales AS
+SELECT o.ordered_at AS sale_date, o.customer_id AS customer_key,
+       oi.product_id AS product_key, oi.qty AS quantity,
+       oi.qty * oi.unit_price AS amount
+FROM order_items oi JOIN orders o ON o.id = oi.order_id
+""")
+print("fact_sales:"); show("SELECT * FROM fact_sales")
+```
+
+**Output:**
+
+```text
+fact_sales:
+   ('2026-03-01', 1, 1, 2, 6.0)
+   ('2026-03-01', 1, 3, 1, 2.5)
+   ('2026-03-01', 2, 2, 3, 6.0)
+   ('2026-03-02', 3, 1, 1, 3.0)
+   ('2026-03-02', 3, 3, 2, 5.0)
+```
+
+**Để ý:** vào 5 order line, ra đúng 5 dòng fact. Cột `amount` đã tính sẵn, query sau chỉ việc `SUM`.
+
+## 4. Hỏi lại câu cũ trên star schema
+
+**Input.** Hình dạng mới: fact nằm giữa, mỗi dimension chỉ cách một join.
+
+```mermaid
+flowchart LR
+  C["dim_customer<br/>1 · An · Hanoi"] -- "customer_key 1" --- F["fact_sales<br/>03-01 · khách 1 · sản phẩm 1<br/>qty 2 · amount 6.0"]
+  F -- "product_key 1" --- P["dim_product<br/>1 · Latte · Coffee"]
+```
+
+**Code.** Thêm:
+
+```python
+# The same question, asked of the star
+star_sql = """
+SELECT c.city, p.category, SUM(f.amount) AS revenue
+FROM fact_sales f
+JOIN dim_customer c ON c.customer_key = f.customer_key
+JOIN dim_product  p ON p.product_key  = f.product_key
+GROUP BY c.city, p.category ORDER BY c.city, p.category
+"""
+print("star query, joins:", star_sql.count("JOIN"))
+show(star_sql)
+print("same answer:", db.execute(oltp_sql).fetchall() == db.execute(star_sql).fetchall())
+```
+
+**Output:**
+
+```text
+star query, joins: 2
+   ('Da Nang', 'Coffee', 6.0)
+   ('Hanoi', 'Coffee', 9.0)
+   ('Hanoi', 'Tea', 7.5)
+same answer: True
+```
+
+**Để ý:** câu query giờ đọc lên giống hệt câu hỏi: *doanh thu* theo *thành phố* và *nhóm sản phẩm*. Hỏi câu mới, ví dụ "doanh thu theo sản phẩm mỗi ngày", cũng chỉ tối đa 2 join.
+
+## Lỗi hay gặp: trộn hai grain trong một fact
+
+Có người thêm tổng tiền của cả đơn vào từng dòng order line "cho tiện".
+
+```python
+# Mixed grain: each line row also carries its whole order's total
+db.execute("""
+CREATE TABLE fact_mixed AS
+SELECT oi.order_id, oi.qty * oi.unit_price AS amount,
+       (SELECT SUM(x.qty * x.unit_price) FROM order_items x
+        WHERE x.order_id = oi.order_id) AS order_total
+FROM order_items oi
+""")
+print("fact_mixed:"); show("SELECT * FROM fact_mixed")
+show("SELECT SUM(amount), SUM(order_total) FROM fact_mixed")
+```
+
+**Output:**
+
+```text
+fact_mixed:
+   (101, 6.0, 8.5)
+   (101, 2.5, 8.5)
+   (102, 6.0, 6.0)
+   (103, 3.0, 8.0)
+   (103, 5.0, 8.0)
+   (22.5, 39.0)
+```
+
+**Cách sửa:** doanh thu thật là 22.5, nhưng `SUM(order_total)` ra 39.0 mà không báo lỗi gì. Mỗi fact table chỉ giữ một grain. Số liệu cấp đơn hàng thì để ở một fact riêng, grain là một đơn.
+
+## Tóm tắt
+
+- OLTP chuẩn hoá để mỗi lần ghi chỉ chạm một dòng. OLAP chấp nhận lặp dữ liệu để mỗi câu hỏi cần ít join.
+- Chốt grain trước tiên, ở mức chi tiết nhỏ nhất mà nguồn hỗ trợ.
+- Star schema gồm một fact (sự kiện và con số) cùng các dimension (thứ để group), mỗi dimension cách fact một join.
+
+**Thử ngay:** thêm bảng `dim_date` gồm hai cột `sale_date` và `weekday`. Đoán xem câu "doanh thu theo thứ trong tuần và nhóm sản phẩm" cần mấy join, rồi chạy để kiểm tra.
 
 ## Tự kiểm tra
 
-1. Một fact table trộn dòng order-line với dòng order-total. Triệu chứng gì xuất hiện, và vì sao đây là loại bug modeling đắt nhất?
-2. Vì sao lưu `amount_cents` và `quantity` nhưng không bao giờ lưu `avg_margin_pct` trong fact table?
-3. Marketing hỏi "doanh thu theo segment khách" — nhưng segment vừa xáo lại quý trước. `dim_customer` phải thoả điều gì để cả đáp án lịch-sử lẫn đáp án góc-nhìn-hiện-tại cùng tồn tại?
+1. Sếp muốn xem "doanh thu theo sản phẩm". Vì sao fact có grain "một dòng = một đơn hàng" không trả lời được?
+2. Khách Binh chuyển nhà ra Hà Nội và bạn update `dim_customer`. Báo cáo "doanh thu theo thành phố" của tháng trước sẽ ra sao?
 
 <details><summary>Xem đáp án</summary>
 
-1. Mọi `SUM` lặng lẽ đếm đôi (số tiền dòng cộng luôn tổng của chính chúng) trong khi trông hoàn toàn hợp lý — không lỗi, không NULL, chỉ có con số sai lọt qua review. Grain trộn phá vỡ bản hợp đồng duy nhất mà mọi phép gộp dựa vào.
-2. Số tiền và số lượng là additive — SUM an toàn trên mọi lát cắt. Ratio tính sẵn không gộp được (trung bình của các trung bình không phải trung bình); lưu tử số và mẫu số, tính ratio lúc query.
-3. Segment phải là cột SCD Type 2: các dòng theo phiên bản với ngày hiệu lực và surrogate key. Khi đó "doanh thu theo segment tại thời điểm bán" join theo surrogate key/as-of, còn "doanh thu theo segment hiện tại" join qua business key lọc `is_current` — cùng từ một dimension.
+1. Một dòng đơn hàng không gắn với một sản phẩm duy nhất. Đơn 101 có cả Latte lẫn Green tea. Khi đã cộng các order line lên cấp đơn thì chi tiết này mất luôn.
+2. Doanh số cũ của Binh chuyển hết sang `'Hanoi'`, nên báo cáo tháng trước ra số khác. Cách giữ lịch sử trong dimension gọi là SCD Type 2, sẽ có bài riêng.
 
 </details>
 
-## Điều cần nhớ
+**Đọc thêm:** surrogate key và slowly changing dimension (SCD Type 1, Type 2) sẽ có bài riêng. Snapshot fact và quy trình đi từ câu hỏi nghiệp vụ tới star schema cũng vậy.
 
-- OLTP chuẩn hoá để cú ghi chạm một chỗ; OLAP phi chuẩn hoá để câu hỏi chạm ít join — trộn hai thứ là thừa kế điểm yếu của cả hai.
-- Grain là quyết định chúa tể: mịn nhất mà nguồn chống đỡ được, khai thành một câu, một grain mỗi fact table.
-- Lưu số cộng được; giữ surrogate key vì business key nói dối và lịch sử cần chúng.
-- SCD Type 2 khiến báo cáo hôm qua tái tạo được — áp nơi lịch sử quan trọng, Type 1 nơi không, và viết chính sách ra giấy.
-
-*Tiếp theo — Phần 5: Data warehouse & kiến trúc medallion.*
+*Tiếp theo — Phần 5: Bronze, silver, gold: dựng warehouse ba lớp bằng SQLite.*

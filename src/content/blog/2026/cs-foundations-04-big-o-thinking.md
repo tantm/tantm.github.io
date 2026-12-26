@@ -9,6 +9,7 @@ translationKey: cs-foundations-04
 series: cs-foundations
 cover: images/s01-p04-hero.png
 part: 4
+runnable: true
 ---
 
 You do not need to memorize Big-O curves. Count the steps your code takes, double the input, and look at the ratio. This lesson shows you how, using a small "skip orders we already processed" check. You need basic Python and Part 3 (sets and hash maps).
@@ -238,4 +239,4 @@ n= 4000  steps= 4,672
 
 **Read more:** the N+1 database query and string `+=` in a loop get their own lesson. So does shipping the "slower" O(n²) on purpose. Timing with a profiler comes after counting.
 
-*Next up — Part 5: The OS Concepts Behind Every Production Incident.*
+*Next up — Part 5: Too Many Open Files: Cause a File-Descriptor Leak, Then Fix It.*

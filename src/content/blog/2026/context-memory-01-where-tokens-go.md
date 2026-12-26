@@ -9,6 +9,7 @@ translationKey: context-memory-01-where-tokens-go
 series: context-memory
 part: 1
 draft: true
+runnable: true
 ---
 
 This series decides what belongs in an agent's context window and why, measured with real numbers. Part 1 answers the first question: where do the tokens go? You will print a budget table for every part of a prompt and trim history before it overflows. You need basic Python.

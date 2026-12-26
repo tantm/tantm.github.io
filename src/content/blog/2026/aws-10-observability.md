@@ -138,4 +138,4 @@ Expected results: step 1 is the moment the habit pays for itself — one `jq` fi
 - Emit business metrics yourself, chart percentiles not averages, and keep dashboards to one RED/USE screen per service.
 - Alarm on user symptoms, make every page actionable, alarm on absence, and set log retention day one — a monitoring system you've learned to ignore is more dangerous than none.
 
-*Next up — Part 11: Infrastructure as Code with Terraform.*
+*Next up — Part 11: Infrastructure as Code: Terraform on AWS.*
